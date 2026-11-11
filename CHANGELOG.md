@@ -18,6 +18,29 @@ All notable changes to `kore-server`. Versions follow the Kore app's release it 
   that are not adjacent is rejected. The ingest names the new capability `exercise_superset_v1` in
   `GET /capabilities`. `GET /plan/pending` leaves `superset_group` out unless the app asks with
   `?supersets=1`, so an older app keeps accepting every proposal. The coach instructions explain the field.
+- **Patterns, journal and runs in the coach context (optional).** New optional capability
+  `patterns_context_v1`. With it, an app whose owner switched the sharing on sends three more context keys in
+  the health chat: `patterns`, `journal_14d` and `runs_6w` (contract:
+  [`contract/patterns-context-v1.md`](contract/patterns-context-v1.md)). The bridge checks their shape, never
+  stores them, and adds one fixed sentence telling the coach that patterns are associations, not causes.
+  Without the keys the prompt is unchanged. `POST /coach/adjust-today` rejects the keys. The soul file has a
+  new section „Muster, Journal und Läufe“; copy it into your Hermes profile when you upgrade.
+
+### Upgrading from 0.15.0
+
+Check out the tag, verify its commit, rebuild the containers and restart the bridge
+(`docker compose up -d --build`, `sudo systemctl restart kore-coach-bridge`), then run `kore-doctor`. Replace
+the `## Kore-App-Chat` section in the profile's `SOUL.md` with the current
+[`hermes/kore-app-chat-soul.md`](hermes/kore-app-chat-soul.md) (the README command does it with a backup;
+`kore-doctor` flags an outdated section): it explains `exercise_key` and `superset_group` and has the new
+section „Muster, Journal und Läufe“. No new variable, no `.env` or `bridge.env` changes; paired devices stay
+paired.
+
+A v0.15.0 server keeps working with the newer app: it does not find `exercise_catalog_v1` and
+`exercise_superset_v1` in the ingest's `GET /capabilities` and leaves `exercise_key` and `superset_group`
+out; it does not find `patterns_context_v1` in the bridge's `/health` and keeps the sharing of patterns,
+journal and runs switched off. An older app against this server sends none of the new fields and keeps
+working as before.
 
 ## 0.15.0
 

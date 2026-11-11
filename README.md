@@ -1186,7 +1186,11 @@ If you write your own bridge for another agent, this is the small protocol the a
   [`contract/health-web-opt-in-v1.md`](contract/health-web-opt-in-v1.md)) must be a JSON boolean, else
   `400`. Only `true` in the health scope adds `web` to the tools of that turn and the fixed
   `[KORE-WEBSUCHE …]` sentence to the end of its prompt; in the general scope it is ignored, and
-  switching it between the turns of one chat keeps the session.
+  switching it between the turns of one chat keeps the session. In the health scope the `context` may
+  carry three optional keys `patterns`, `journal_14d` and `runs_6w` (capability `patterns_context_v1`,
+  details in [`contract/patterns-context-v1.md`](contract/patterns-context-v1.md)); the bridge checks
+  their shape (`400` otherwise), stores nothing, and with `patterns` adds the fixed `[KORE-MUSTER …]`
+  sentence after the context. `POST /coach/adjust-today` rejects them.
 - With an additional `client_message_id` (canonical UUID), `POST /coach` starts a turn job and answers
   at once `202 {turn_id, status}`; the same `client_message_id` in the same chat yields the same turn.
   A turn already running in the chat: `409`. Hermes runs are limited to two at once for the whole

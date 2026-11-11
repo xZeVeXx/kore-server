@@ -242,6 +242,9 @@ BRIDGE_CAPABILITIES = (
     # 0.13: optionales `health_web_allowed` — Websuche im Health-Chat nur auf ausdruecklichen Wunsch;
     # nicht im Pflichtvertrag der App (fehlt sie, blendet die App den Schalter aus).
     "health_web_opt_in_v1",
+    # 0.16: optionale Kontext-Schluessel patterns, journal_14d, runs_6w im Health-Chat
+    # (contract/patterns-context-v1.md); nicht im Pflichtvertrag der App.
+    "patterns_context_v1",
 )
 
 # Werkzeugsatz im App-Chat: eine positive Liste. Ohne -t
@@ -1012,6 +1015,92 @@ def momentum_context_error(context):
     return None
 
 
+PATTERNS_CONTEXT_KEYS = ("patterns", "journal_14d", "runs_6w")
+_PATTERNS_MAX_ITEMS = 12
+_PATTERNS_MAX_JOURNAL_DAYS = 14
+_PATTERNS_MAX_RECENT_RUNS = 12
+_PATTERNS_MAX_STRING = 400
+
+
+def _list_of_objects(value, maximum=None) -> bool:
+    return (
+        isinstance(value, list)
+        and (maximum is None or len(value) <= maximum)
+        and all(isinstance(entry, dict) for entry in value)
+    )
+
+
+def _strings_too_long_or_note(value, forbid_note: bool) -> bool:
+    """Jede Zeichenkette (auch Schluessel, auch in unbekannten Feldern) hoechstens 400 Zeichen; im
+    Journal zusaetzlich nirgends ein Schluessel `note`."""
+    if isinstance(value, str):
+        return len(value) > _PATTERNS_MAX_STRING
+    if isinstance(value, dict):
+        return any(
+            (forbid_note and key == "note")
+            or _strings_too_long_or_note(key, forbid_note)
+            or _strings_too_long_or_note(entry, forbid_note)
+            for key, entry in value.items()
+        )
+    if isinstance(value, list):
+        return any(_strings_too_long_or_note(entry, forbid_note) for entry in value)
+    return False
+
+
+def patterns_context_error(context):
+    """Form von patterns, journal_14d und runs_6w (patterns_context_v1). Prueft nur, was da ist;
+    unbekannte Schluessel in den Objekten bleiben erlaubt. Gibt den Namen der verletzten Stelle
+    zurueck (nie einen Wert) oder None."""
+    if not isinstance(context, dict):
+        return None
+    if "patterns" in context:
+        patterns = context["patterns"]
+        if not isinstance(patterns, dict):
+            return "patterns"
+        if "items" in patterns and not _list_of_objects(patterns["items"], _PATTERNS_MAX_ITEMS):
+            return "patterns.items"
+        if "predictions" in patterns and not _list_of_objects(patterns["predictions"]):
+            return "patterns.predictions"
+        if _strings_too_long_or_note(patterns, forbid_note=False):
+            return "patterns.strings"
+    if "journal_14d" in context:
+        journal = context["journal_14d"]
+        if not _list_of_objects(journal, _PATTERNS_MAX_JOURNAL_DAYS):
+            return "journal_14d"
+        for entry in journal:
+            tags = entry.get("tags", [])
+            if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
+                return "journal_14d.tags"
+        if _strings_too_long_or_note(journal, forbid_note=True):
+            return "journal_14d.strings"
+    if "runs_6w" in context:
+        runs = context["runs_6w"]
+        if not isinstance(runs, dict):
+            return "runs_6w"
+        if "recent" in runs and not _list_of_objects(runs["recent"], _PATTERNS_MAX_RECENT_RUNS):
+            return "runs_6w.recent"
+        if "weekly_load" in runs and not isinstance(runs["weekly_load"], list):
+            return "runs_6w.weekly_load"
+        if _strings_too_long_or_note(runs, forbid_note=False):
+            return "runs_6w.strings"
+    return None
+
+
+# Nur wenn der Kontext `patterns` traegt: ein fester Satz hinter dem Kontext, vor der
+# Herkunfts-Anweisung. Er steht im Prompt, unabhaengig davon, welcher Stand der SOUL.md im Profil
+# liegt. Weiche Massnahme wie die anderen Direktiven.
+PATTERNS_DIRECTIVE = (
+    "[KORE-MUSTER — BRIDGE-AUTORITATIV] Muster sind Zusammenhänge aus den eigenen Tagen der Person, "
+    "keine Ursachen und keine Diagnose. Nenne sie als Beobachtung mit der Zahl der Tage. Leite "
+    "daraus keine Krankheit ab und versprich keine Wirkung. Prognosen der App sind Erwartungen, "
+    "keine Zusagen."
+)
+
+
+def patterns_directive(context) -> str:
+    return PATTERNS_DIRECTIVE if isinstance(context, dict) and "patterns" in context else ""
+
+
 def momentum_safety_state(context, now=None):
     """Classify only pressure safety; never recompute a streak or action."""
     if not isinstance(context, dict) or "kore_momentum" not in context:
@@ -1146,6 +1235,9 @@ def consent_contract_error(data, require_health: bool = False):
             return 400, {"error": "Health-Kontext muss ein JSON-Objekt sein"}
         if "context" in data and momentum_context_error(data["context"]):
             return 400, {"error": "kore_momentum entspricht nicht dem unterstützten Vertrag"}
+        if "context" in data and patterns_context_error(data["context"]):
+            return 400, {"error": "patterns, journal_14d oder runs_6w entspricht nicht dem "
+                                  "unterstützten Vertrag"}
     elif "context" in data or "consent_scope_version" in data:
         return 400, {"error": "Health-Kontext ohne Freigabe verworfen"}
     return None
@@ -1378,6 +1470,8 @@ def _prompt_body(message: str, context, health_context_allowed: bool, origin_tic
         raise ValueError("context must be a JSON object")
     if momentum_context_error(context):
         raise ValueError("kore_momentum does not match the supported contract")
+    if patterns_context_error(context):
+        raise ValueError("patterns context does not match the supported contract")
     ctx = json.dumps(
         context,
         ensure_ascii=False,
@@ -1387,11 +1481,13 @@ def _prompt_body(message: str, context, health_context_allowed: bool, origin_tic
     )
     safety = momentum_safety_directive(context)
     safety_suffix = f"\n\n{safety}" if safety else ""
+    patterns = patterns_directive(context)
+    patterns_suffix = f"\n\n{patterns}" if patterns else ""
     return (
         f"{message}\n\n"
         f"[KORE-KONTEXT] Aktuelles Tagesbild aus der Kore-App — nutze ZUERST diese Daten, "
         f"MCP-Tools nur für Älteres, das hier fehlt:\n```json\n{ctx}\n```"
-        f"{safety_suffix}\n\n{origin_instruction}"
+        f"{safety_suffix}{patterns_suffix}\n\n{origin_instruction}"
     )
 
 
@@ -3267,6 +3363,9 @@ def adjust_today(data) -> tuple:
     # Die Tages-Anpassung bekommt nie web: schon das Vorhandensein des Felds ist ein 400.
     if HEALTH_WEB_FIELD in data:
         return 400, {"error": "health_web_allowed gilt nicht für die Tages-Anpassung"}
+    # Muster, Journal und Laeufe gehoeren nur in den Chat, nie in die Tages-Anpassung.
+    if any(key in data.get("context", {}) for key in PATTERNS_CONTEXT_KEYS):
+        return 400, {"error": "patterns, journal_14d und runs_6w gelten nicht für die Tages-Anpassung"}
     session_json = data.get("session")
     if not validate_session(session_json):
         return 400, {"error": "session fehlt oder ist ungültig"}

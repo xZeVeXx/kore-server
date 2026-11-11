@@ -1,0 +1,52 @@
+{
+  "date": "2026-11-02",
+  "readiness": {
+    "score": 72,
+    "contributors": {
+      "hrv": 0.4,
+      "sleep": 0.35,
+      "load": 0.25
+    }
+  },
+  "hrv": {
+    "ms": 58,
+    "method": "rMSSD",
+    "baseline_ms": 55
+  },
+  "resting_hr": 52,
+  "sleep": {
+    "score": 81,
+    "duration_min": 452,
+    "sri": 84
+  },
+  "body_battery": 67,
+  "training_load": {
+    "srpe_week": 1840,
+    "acwr": 1.08
+  },
+  "app_recommendation_today": {
+    "kind": "train",
+    "text": "Heute passt ein normales Training."
+  },
+  "recent_workouts": [
+    {
+      "date": "2026-10-31",
+      "name": "Oberkörper",
+      "exercises": [
+        {
+          "name": "Bankdrücken",
+          "best_set": {
+            "reps": 8,
+            "weight_kg": 60
+          },
+          "e1rm_kg": 76
+        }
+      ]
+    }
+  ],
+  "plans": [],
+  "plans_scope": {
+    "complete": true
+  },
+  "briefing_truncated": false
+}

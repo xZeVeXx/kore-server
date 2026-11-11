@@ -1224,7 +1224,12 @@ App spricht:
   [`contract/health-web-opt-in-v1.md`](contract/health-web-opt-in-v1.md)) muss ein JSON-Boolean sein,
   sonst `400`. Nur `true` im Health-Scope nimmt `web` in die Werkzeuge dieses Turns auf und hängt den
   festen Satz `[KORE-WEBSUCHE …]` ans Ende seines Prompts; im allgemeinen Scope bleibt es ohne
-  Wirkung, und ein Wechsel zwischen den Turns eines Chats behält die Session.
+  Wirkung, und ein Wechsel zwischen den Turns eines Chats behält die Session. Im Health-Scope darf
+  der `context` drei optionale Schlüssel `patterns`, `journal_14d` und `runs_6w` tragen (Fähigkeit
+  `patterns_context_v1`, Einzelheiten in
+  [`contract/patterns-context-v1.md`](contract/patterns-context-v1.md)); die Bridge prüft ihre Form
+  (sonst `400`), speichert nichts und hängt bei `patterns` den festen Satz `[KORE-MUSTER …]` hinter
+  den Kontext. `POST /coach/adjust-today` lehnt sie ab.
 - Mit zusätzlichem `client_message_id` (kanonische UUID) startet `POST /coach` einen Turn-Auftrag und
   antwortet sofort `202 {turn_id, status}`; dieselbe `client_message_id` im selben Chat liefert
   denselben Turn. Läuft im Chat schon ein Turn: `409`. Hermes-Läufe sind für die ganze Bridge auf zwei
