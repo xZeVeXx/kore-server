@@ -307,6 +307,153 @@ class FastAPIIntegrationTests(unittest.TestCase):
             )
             self.assertEqual(rejected.status_code, 422)
 
+    def _add_pending_plan(self, **exercise_fields: object) -> str:
+        origin = self.origin_ticket.VerifiedOrigin(
+            version=1,
+            conversation_id=str(uuid.uuid4()),
+            principal="private-api",
+            nonce=secrets.token_urlsafe(24),
+            issued_at=int(time.time()),
+            expires_at=int(time.time()) + 180,
+        )
+        return self.store.add_plan(
+            {
+                "schema_version": "1.0",
+                "name": "Catalogue",
+                "sessions": [
+                    {
+                        "name": "Pull",
+                        "kind": "strength",
+                        "exercises": [
+                            {
+                                "name": "One-arm row",
+                                "note": "",
+                                "sets": [{"weight_kg": 20, "reps": 12}],
+                                **exercise_fields,
+                            }
+                        ],
+                    }
+                ],
+            },
+            origin,
+        )
+
+    def _reject_plan(self, plan_id: str) -> None:
+        self.client.post(
+            f"/plan/{plan_id}/ack",
+            headers=self.authorization(),
+            json={"accepted": False},
+        )
+
+    def _plan_snapshot(self, **exercise_fields: object) -> dict[str, object]:
+        return {
+            "generated_at": "2026-07-14T12:00:00Z",
+            "plans": [
+                {
+                    "plan_id": str(uuid.uuid4()).upper(),
+                    "base_plan_fingerprint": "sha256:" + "a" * 64,
+                    "name": "Plan",
+                    "active": True,
+                    "source": "user",
+                    "sessions": [
+                        {
+                            "session_id": str(uuid.uuid4()).upper(),
+                            "name": "Pull",
+                            "kind": "strength",
+                            "exercises": [
+                                {
+                                    "exercise_id": str(uuid.uuid4()).upper(),
+                                    "name": "One-arm row",
+                                    "note": "",
+                                    "sets": [{"weight_kg": 20.0, "reps": 12}],
+                                    "bilateral": True,
+                                    **exercise_fields,
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+
+    def _stored_plan_exercise(self) -> dict[str, object]:
+        return self.store.get_snapshot()["plans"][0]["sessions"][0]["exercises"][0]
+
+    def test_pending_strips_exercise_key_without_query(self) -> None:
+        plan_id = self._add_pending_plan(exercise_key="one_arm_row")
+        for query in ("", "?exercise_key=0", "?exercise_key=2"):
+            exercise = self._pending_exercise(query)
+            self.assertNotIn("exercise_key", exercise)
+            self.assertEqual(exercise["name"], "One-arm row")
+        self._reject_plan(plan_id)
+
+    def test_pending_keeps_exercise_key_with_query(self) -> None:
+        custom = f"custom:{str(uuid.uuid4()).upper()}"
+        for key in ("one_arm_row", custom):
+            plan_id = self._add_pending_plan(exercise_key=key)
+            exercise = self._pending_exercise("?exercise_key=1")
+            self.assertEqual(exercise["exercise_key"], key)
+            self.assertEqual(exercise["name"], "One-arm row")
+            self._reject_plan(plan_id)
+
+    def test_pending_query_flags_are_independent(self) -> None:
+        plan_id = self._add_pending_plan(laterality="single", exercise_key="one_arm_row")
+        only_laterality = self._pending_exercise("?laterality=1")
+        self.assertEqual(only_laterality["laterality"], "single")
+        self.assertNotIn("exercise_key", only_laterality)
+
+        only_key = self._pending_exercise("?exercise_key=1")
+        self.assertEqual(only_key["exercise_key"], "one_arm_row")
+        self.assertNotIn("laterality", only_key)
+        self.assertIs(only_key["bilateral"], True)
+
+        both = self._pending_exercise("?laterality=1&exercise_key=1")
+        self.assertEqual(both["laterality"], "single")
+        self.assertEqual(both["exercise_key"], "one_arm_row")
+
+        # An app before 0.30 asks without either flag and sees the 0.14 shape.
+        self.assertEqual(
+            set(self._pending_exercise("")), {"name", "note", "sets", "bilateral"}
+        )
+        self._reject_plan(plan_id)
+
+    def test_capabilities_lists_exercise_catalog(self) -> None:
+        response = self.client.get("/capabilities", headers=self.authorization())
+        self.assertEqual(response.status_code, 200)
+        names = response.json()["snapshot_capabilities"]
+        self.assertIn("exercise_catalog_v1", names)
+        self.assertIn("exercise_laterality_v1", names)
+        self.assertEqual(names, sorted(names))
+
+    def test_snapshot_accepts_optional_exercise_key(self) -> None:
+        row_id = str(uuid.uuid4()).upper()
+        custom = f"custom:{str(uuid.uuid4()).upper()}"
+        for key in ("one_arm_row", custom):
+            accepted = self.client.post(
+                "/ingest",
+                headers=self.authorization(),
+                json=self._plan_snapshot(exercise_id=row_id, exercise_key=key),
+            )
+            self.assertEqual(accepted.status_code, 200)
+            self.assertEqual(self._stored_plan_exercise()["exercise_key"], key)
+            # exercise_id keeps its meaning: the plan row, stored as sent.
+            self.assertEqual(self._stored_plan_exercise()["exercise_id"], row_id)
+
+        without = self.client.post(
+            "/ingest", headers=self.authorization(), json=self._plan_snapshot()
+        )
+        self.assertEqual(without.status_code, 200)
+        self.assertNotIn("exercise_key", self._stored_plan_exercise())
+
+        for bad in ("", "Bench Press", "a" * 65, 7, True, "custom:xyz", "one_arm_row\n"):
+            rejected = self.client.post(
+                "/ingest",
+                headers=self.authorization(),
+                json=self._plan_snapshot(exercise_key=bad),
+            )
+            self.assertEqual(rejected.status_code, 422, bad)
+        self.assertNotIn("exercise_key", self._stored_plan_exercise())
+
     def test_unconfirmed_workout_scope_preserves_atomically_and_validates_strictly(
         self,
     ) -> None:

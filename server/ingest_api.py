@@ -52,6 +52,7 @@ def authorization_ok(authorization: str) -> bool:
 SNAPSHOT_CAPABILITIES = (
     "activity_body_nutrition_v1",
     "apple_hrv_v1",
+    "exercise_catalog_v1",
     "exercise_laterality_v1",
 )
 
@@ -145,15 +146,25 @@ def ingest(snapshot: Snapshot) -> dict[str, bool]:
 
 
 @app.get("/plan/pending", dependencies=[Depends(require_ingest_token)])
-def pending_plans(laterality: int = 0) -> dict[str, list[dict[str, object]]]:
+def pending_plans(
+    laterality: int = 0,
+    exercise_key: int = 0,
+) -> dict[str, list[dict[str, object]]]:
     plans = store.pending_plans(ORIGIN_POLICY.principal)
-    if laterality != 1:
-        # An app that does not know `laterality` rejects the unknown key; `bilateral` already
-        # carries the derived value for it.
+    # An app that does not know a newer exercise field rejects the unknown key, so each one is
+    # sent only to an app that asks for it. `bilateral` already carries the derived value for
+    # `laterality`, and the exercise name stands in for `exercise_key`.
+    stripped = [
+        field
+        for field, asked in (("laterality", laterality), ("exercise_key", exercise_key))
+        if asked != 1
+    ]
+    if stripped:
         for plan in plans:
             for session in plan.get("sessions", []):
                 for exercise in session.get("exercises", []):
-                    exercise.pop("laterality", None)
+                    for field in stripped:
+                        exercise.pop(field, None)
     return {"plans": plans}
 
 

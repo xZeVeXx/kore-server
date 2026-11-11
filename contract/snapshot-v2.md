@@ -1,6 +1,6 @@
 # Snapshot v2: steps, body, nutrition
 
-Capabilities: `activity_body_nutrition_v1`, `apple_hrv_v1` and `exercise_laterality_v1` (ingest `GET /capabilities`). All are
+Capabilities: `activity_body_nutrition_v1`, `apple_hrv_v1`, `exercise_catalog_v1` and `exercise_laterality_v1` (ingest `GET /capabilities`). All are
 **optional** for the app and not in [`app-required-capabilities.json`](app-required-capabilities.json),
 which lists what the app needs from the bridge. An app that does not see them treats the ingest as an
 older server: it keeps syncing and leaves out the fields the capability stands for.
@@ -12,7 +12,7 @@ device's token ([`pairing-v1.md`](pairing-v1.md)). No request body.
 
 | Request | Answer |
 | --- | --- |
-| valid token | `200 {"snapshot_capabilities": ["activity_body_nutrition_v1", "apple_hrv_v1", "exercise_laterality_v1"]}`, names sorted |
+| valid token | `200 {"snapshot_capabilities": ["activity_body_nutrition_v1", "apple_hrv_v1", "exercise_catalog_v1", "exercise_laterality_v1"]}`, names sorted |
 | missing or wrong token | `401 {"detail": "Unauthorized"}`, as on every protected route |
 | valid token, ingest v0.13.0 | `404`: the route does not exist there |
 
@@ -26,6 +26,7 @@ JSON, a body larger than 4 KiB) means "no capabilities"; the sync still runs.
 | --- | --- | --- |
 | `apple_hrv_v1` | leaves out `hrv_kind`, `hrv_method_effective` and `hrv_source` when one of them is `appleRMSSD` or `appleRecoveryRMSSD`; `hrv_ms` and every other field stay | sends them |
 | `exercise_laterality_v1` | sends no `laterality` on plan exercises (`bilateral` stays) and asks `GET /plan/pending` without `?laterality=1` | sends `laterality` (`both`, `two_dumbbells` or `single`) on plan exercises and asks `GET /plan/pending?laterality=1` |
+| `exercise_catalog_v1` | sends no `exercise_key` on plan exercises and asks `GET /plan/pending` without `?exercise_key=1` | sends `exercise_key` on plan exercises that have one and asks `GET /plan/pending?exercise_key=1` |
 | `activity_body_nutrition_v1` | sends none of `steps`, `body`, `nutrition` | always sends `steps` and `body` (possibly empty) and `nutrition` (empty while nutrition sharing is off or Health access to it is missing) |
 
 ## Exercise `laterality`
@@ -37,6 +38,19 @@ alongside `bilateral` (`both` is `false`, the others `true`): a proposal with `l
 `laterality` from every exercise unless the request carries exactly `?laterality=1` (any other value, including `0`, strips it), because an app without the
 capability rejects unknown keys; `bilateral` is then still correct. Apps that never send the field keep
 working unchanged.
+
+## Exercise `exercise_key`
+
+Optional field on an exercise in a plan snapshot (`plans[].sessions[].exercises[]`) and in a coach plan
+proposal. It names the exercise: a key of the app's catalogue (`^[a-z][a-z0-9_]{0,63}$`, for example
+`bench_press`) or a user-defined exercise (`custom:` followed by a UUID in the 8-4-4-4-12 form, upper or
+lower case). The server checks the form only and keeps the value as sent; it does not know the catalogue,
+so a well-formed key the app does not know is the app's to handle (it falls back to the name). Any other
+value is rejected. `name` stays required. `exercise_id` keeps its meaning: the UUID of the plan row.
+`GET /plan/pending` removes `exercise_key` from every exercise unless the request carries exactly
+`?exercise_key=1` (any other value, including `0`, strips it), because an app without the capability
+rejects unknown keys. The query flags are independent: `?laterality=1` alone keeps `laterality` and strips
+`exercise_key`, and the other way round. Apps that never send the field keep working unchanged.
 
 ## Lists in `POST /ingest`
 

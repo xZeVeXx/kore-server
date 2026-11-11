@@ -17,6 +17,7 @@ from pydantic import (
 from pydantic.json_schema import SkipJsonSchema
 
 from plan_contract import (
+    EXERCISE_KEY_PATTERN,
     EXERCISE_NAME_BYTES,
     EXERCISE_NOTE_BYTES,
     EXERCISES_PER_SESSION,
@@ -122,6 +123,10 @@ class PlanExercise(BaseModel):
     ] | SkipJsonSchema[None] = None
     bilateral: bool | SkipJsonSchema[None] = None
     laterality: Literal["both", "two_dumbbells", "single"] | SkipJsonSchema[None] = None
+    exercise_key: Annotated[
+        str,
+        Field(pattern=EXERCISE_KEY_PATTERN, strict=True),
+    ] | SkipJsonSchema[None] = None
 
 
 class PlanCardioTarget(BaseModel):
@@ -349,6 +354,9 @@ class SnapshotExerciseDTO(StrictSnapshotModel):
     ] = None
     bilateral: StrictBool
     laterality: Optional[Literal["both", "two_dumbbells", "single"]] = None
+    exercise_key: Optional[
+        Annotated[str, Field(pattern=EXERCISE_KEY_PATTERN, strict=True)]
+    ] = None
 
 
 class SnapshotCardioTargetDTO(StrictSnapshotModel):

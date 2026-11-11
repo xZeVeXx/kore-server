@@ -25,7 +25,14 @@ _ENV_KEYS = (
     "KORE_DB_PATH", "KORE_INSTANCE_ID", "KORE_INGEST_TOKEN",
     "KORE_PLAN_ORIGIN_PRINCIPAL", "KORE_STATE_DIR",
 )
-CAPABILITIES = {"snapshot_capabilities": ["activity_body_nutrition_v1", "apple_hrv_v1", "exercise_laterality_v1"]}
+CAPABILITIES = {
+    "snapshot_capabilities": [
+        "activity_body_nutrition_v1",
+        "apple_hrv_v1",
+        "exercise_catalog_v1",
+        "exercise_laterality_v1",
+    ]
+}
 
 
 def _load_pairing():
@@ -64,6 +71,43 @@ APP_0_13_SNAPSHOT = {
     "sleep": [{"date": "2026-07-14", "total_h": 7.5}],
     "workouts": [],
 }
+
+
+# What app 0.22 sends: the three lists and `laterality` on plan exercises, nothing newer.
+def app_0_22_snapshot(**exercise_fields: object) -> dict[str, object]:
+    return {
+        **APP_0_13_SNAPSHOT,
+        "steps": steps(),
+        "body": body(),
+        "nutrition": nutrition(),
+        "plans": [
+            {
+                "plan_id": "5D2584DC-95DE-4F28-B0D0-755FE76733A9",
+                "base_plan_fingerprint": "sha256:" + "a" * 64,
+                "name": "Plan",
+                "active": True,
+                "source": "user",
+                "sessions": [
+                    {
+                        "session_id": "3F84835E-35F4-4F99-BFC8-3EE3C7B2F64F",
+                        "name": "Pull",
+                        "kind": "strength",
+                        "exercises": [
+                            {
+                                "exercise_id": "C235E138-4E06-4E50-A654-C48463F1B821",
+                                "name": "One-arm row",
+                                "note": "",
+                                "sets": [{"weight_kg": 20.0, "reps": 12}],
+                                "bilateral": True,
+                                "laterality": "single",
+                                **exercise_fields,
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
 
 
 class SnapshotV2IntegrationTests(unittest.TestCase):
@@ -189,6 +233,24 @@ class SnapshotV2IntegrationTests(unittest.TestCase):
         stored = self.stored()
         self.assertEqual(stored["generated_at"], "2026-07-16T12:00:00Z")
         self.assertEqual({key: stored[key] for key in lists}, lists)
+
+    def test_a_snapshot_of_app_0_22_is_accepted_and_keeps_the_stored_lists(self) -> None:
+        newer = app_0_22_snapshot(exercise_key="one_arm_row")
+        self.assertEqual(self.ingest(newer).status_code, 200)
+        self.assertEqual(self.stored(), newer)
+
+        # App 0.22 after it: stored exactly as sent, no newer field invented or carried over.
+        older = app_0_22_snapshot()
+        response = self.ingest(older)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(self.stored(), older)
+
+        # Without the lists (app 0.13 shape) the stored lists stay.
+        response = self.ingest(APP_0_13_SNAPSHOT)
+        self.assertEqual(response.status_code, 200, response.text)
+        stored = self.stored()
+        for key in ("steps", "body", "nutrition"):
+            self.assertEqual(stored[key], older[key])
 
     def test_a_device_token_sync_can_carry_the_lists(self) -> None:
         pairing_store = self.pairing.PairingStore(str(self.state_dir))

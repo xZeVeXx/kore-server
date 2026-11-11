@@ -269,6 +269,88 @@ class PlanContractTests(unittest.TestCase):
             with self.subTest(laterality=laterality, bilateral=bilateral):
                 self.assertInvalid(plan)
 
+    def test_exercise_key_accepted_for_catalog_form(self) -> None:
+        for key in ("bench_press", "a", "row_1arm", "a" * 64):
+            plan = strength_plan()
+            plan["sessions"][0]["exercises"][0]["exercise_key"] = key
+            with self.subTest(key=key):
+                exercise = validate_and_normalize_plan(plan)["sessions"][0]["exercises"][0]
+                self.assertEqual(exercise["exercise_key"], key)
+                self.assertEqual(exercise["name"], "Bench Press")
+
+        legacy = validate_and_normalize_plan(strength_plan())["sessions"][0]["exercises"][0]
+        self.assertNotIn("exercise_key", legacy)
+
+    def test_exercise_key_accepted_for_custom_form(self) -> None:
+        for key in (f"custom:{EXERCISE_ID}", f"custom:{EXERCISE_ID.upper()}"):
+            plan = strength_plan()
+            plan["sessions"][0]["exercises"][0]["exercise_key"] = key
+            with self.subTest(key=key):
+                exercise = validate_and_normalize_plan(plan)["sessions"][0]["exercises"][0]
+                # Kept as sent: the app owns the identifier, the server checks the form only.
+                self.assertEqual(exercise["exercise_key"], key)
+
+    def test_exercise_key_rejected_when_malformed(self) -> None:
+        for value in (
+            "",
+            "Bench Press",
+            "a" * 65,
+            7,
+            True,
+            None,
+            "custom:xyz",
+            "custom:",
+            f"custom:{EXERCISE_ID} ",
+            f"Custom:{EXERCISE_ID}",
+            EXERCISE_ID,
+            "1rm_test",
+            "_bench",
+            "bench-press",
+            "bench_press\n",
+            "bänkdrücken",
+            ["bench_press"],
+        ):
+            plan = strength_plan()
+            plan["sessions"][0]["exercises"][0]["exercise_key"] = value
+            with self.subTest(value=value):
+                self.assertInvalid(plan)
+
+    def test_exercise_id_keeps_its_meaning(self) -> None:
+        # exercise_id is the plan row (a UUID, canonicalised); exercise_key names the exercise.
+        plan = strength_plan()
+        plan["sessions"][0]["exercises"][0].update(
+            {"exercise_id": EXERCISE_ID.upper(), "exercise_key": "bench_press"}
+        )
+        exercise = validate_and_normalize_plan(plan)["sessions"][0]["exercises"][0]
+        self.assertEqual(exercise["exercise_id"], EXERCISE_ID)
+        self.assertEqual(exercise["exercise_key"], "bench_press")
+
+        # Two rows may name the same catalogue exercise; row ids stay unique.
+        plan = strength_plan()
+        first = plan["sessions"][0]["exercises"][0]
+        first["exercise_key"] = "bench_press"
+        plan["sessions"][0]["exercises"].append(copy.deepcopy(first))
+        exercises = validate_and_normalize_plan(plan)["sessions"][0]["exercises"]
+        self.assertEqual([e["exercise_key"] for e in exercises], ["bench_press"] * 2)
+
+        # A catalogue key is never accepted in place of the row id.
+        plan = strength_plan()
+        plan["sessions"][0]["exercises"][0]["exercise_id"] = "bench_press"
+        self.assertInvalid(plan)
+
+    def test_exercise_key_in_the_coach_tool_model(self) -> None:
+        from models import PlanExercise
+        from pydantic import ValidationError
+
+        base = {"name": "Bench Press", "sets": [{"weight_kg": 60, "reps": 8}]}
+        for key in ("bench_press", f"custom:{EXERCISE_ID}"):
+            dumped = PlanExercise(**base, exercise_key=key).model_dump(exclude_none=True)
+            self.assertEqual(dumped["exercise_key"], key)
+        self.assertNotIn("exercise_key", PlanExercise(**base).model_dump(exclude_none=True))
+        for bad in ("", "Bench Press", "a" * 65, 7, True, "custom:xyz", "bench_press\n"):
+            with self.subTest(bad=bad), self.assertRaises(ValidationError):
+                PlanExercise(**base, exercise_key=bad)
+
     def test_explicit_null_advanced_fields_are_not_treated_as_omission(self) -> None:
         mutations: list[dict[str, object]] = []
         for key in (

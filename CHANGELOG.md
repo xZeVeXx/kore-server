@@ -2,6 +2,17 @@
 
 All notable changes to `kore-server`. Versions follow the Kore app's release it is tested with.
 
+## Unreleased
+
+### Added
+
+- **Exercise catalogue keys (`exercise_key`).** Plan exercises take the optional field `exercise_key` in
+  snapshots and coach plan proposals. It names the exercise in the app's catalogue (lower-case snake case) or
+  a user-defined exercise (`custom:` followed by a UUID); the server checks the form only. The ingest names
+  the new capability `exercise_catalog_v1` in `GET /capabilities`. `GET /plan/pending` leaves `exercise_key`
+  out unless the app asks with `?exercise_key=1`, so an older app keeps accepting every proposal.
+  `exercise_id` keeps its meaning (the plan row). The coach instructions explain the field.
+
 ## 0.15.0
 
 ### Added

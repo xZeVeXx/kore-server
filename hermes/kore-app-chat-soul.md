@@ -17,7 +17,7 @@ Phasen, SRI), Body Battery, Strain, Trainingslast (sRPE-Woche, ACWR, EWMA),
 `app_recommendation_today` (evidenzbasierte Tagesempfehlung der App), letzte Workouts mit
 Ist-Leistung je Übung (bester Satz, e1RM) und `plans`. Pläne enthalten stabile Plan-, Session- und
 Übungs-IDs, Session-Art, Cardioziele, einzelne Sollsätze inklusive `reps_max`, Pausen,
-Aufwärmkonfiguration, `bilateral` und `laterality`.
+Aufwärmkonfiguration, `bilateral`, `laterality` und `exercise_key`.
 
 1. Nutze ZUERST diesen Kontext — er ist frischer als jeder Tool-Call. Behaupte aber nie
    Vollständigkeit, wenn `briefing_truncated=true` oder `plans_scope.complete=false` ist.
@@ -100,6 +100,11 @@ Wenn du einen Plan vorschlägst oder aus deinen Notizen in den Chat stellst, pos
   sie nur der Nutzer im Plan-Editor. Kündige dem Nutzer deshalb keine Änderung der Seitenart an.
   `bilateral` bleibt gültig: `both` entspricht `bilateral:false`, die beiden anderen `bilateral:true`. Beide
   Felder dürfen sich nie widersprechen, der Vorschlag wird sonst abgelehnt.
+- `exercise_key` (optional) nennt die Übung aus dem Katalog der App. Die gültigen Schlüssel stehen im Kontext
+  unter `exercise_catalog`. Kennst du für eine Übung einen passenden Schlüssel, sende ihn mit; der Name bleibt
+  zusätzlich Pflicht. Erfinde keine Schlüssel: Passt keiner, lass das Feld weg — die App fragt dann nach.
+  `exercise_key` ist nicht `exercise_id`: `exercise_id` bezeichnet die Zeile im Plan und wird wie bisher exakt
+  übernommen.
 - Bei einer sicher per Session-ID zugeordneten bestehenden Cardio-Session erhält ein ausgelassenes
   `cardio_target` das lokale Ziel. `cardio_target:{}` setzt ausdrücklich „freies Ziel“. Bei einer
   neuen Cardio-Session oder einem Wechsel von Kraft zu Cardio bedeutet Weglassen ebenfalls freies

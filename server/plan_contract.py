@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 import uuid
 from collections.abc import Mapping
 from typing import Any
@@ -29,6 +30,13 @@ MAXIMUM_WARMUP_WEIGHT_KG = 500.0
 MINIMUM_CARDIO_DURATION_MINUTES = 10
 MAXIMUM_CARDIO_DURATION_MINUTES = 1_440
 MAXIMUM_CARDIO_DISTANCE_KM = 1_000.0
+# A key of the app's exercise catalogue, or `custom:` and the UUID of a user-defined exercise.
+# The server checks the form only; which keys exist is the app's knowledge.
+EXERCISE_KEY_PATTERN = (
+    r"^(?:[a-z][a-z0-9_]{0,63}"
+    r"|custom:[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})$"
+)
+_EXERCISE_KEY = re.compile(EXERCISE_KEY_PATTERN)
 
 _PLAN_PROPOSAL_KEYS = frozenset(
     {
@@ -66,6 +74,7 @@ _EXERCISE_KEYS = frozenset(
         "warmup_weight_kg",
         "bilateral",
         "laterality",
+        "exercise_key",
     }
 )
 _LATERALITIES = frozenset({"both", "two_dumbbells", "single"})
@@ -371,6 +380,11 @@ def validate_and_normalize_plan(
                     raise InvalidPlanProposal("laterality contradicts bilateral")
                 normalized_exercise["bilateral"] = derived_bilateral
                 normalized_exercise["laterality"] = laterality
+            if "exercise_key" in exercise:
+                exercise_key = exercise["exercise_key"]
+                if type(exercise_key) is not str or not _EXERCISE_KEY.fullmatch(exercise_key):
+                    raise InvalidPlanProposal("exercise_key is not a well-formed key")
+                normalized_exercise["exercise_key"] = exercise_key
 
             normalized_exercises.append(normalized_exercise)
         normalized_session["exercises"] = normalized_exercises
