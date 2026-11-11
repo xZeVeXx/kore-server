@@ -338,6 +338,47 @@ class FastAPIIntegrationTests(unittest.TestCase):
             origin,
         )
 
+    def _add_superset_plan(self) -> str:
+        origin = self.origin_ticket.VerifiedOrigin(
+            version=1,
+            conversation_id=str(uuid.uuid4()),
+            principal="private-api",
+            nonce=secrets.token_urlsafe(24),
+            issued_at=int(time.time()),
+            expires_at=int(time.time()) + 180,
+        )
+        return self.store.add_plan(
+            {
+                "schema_version": "1.0",
+                "name": "Superset",
+                "sessions": [
+                    {
+                        "name": "Arms",
+                        "kind": "strength",
+                        "exercises": [
+                            {
+                                "name": name,
+                                "note": "",
+                                "laterality": "two_dumbbells",
+                                "exercise_key": key,
+                                "superset_group": 1,
+                                "sets": [{"weight_kg": 12, "reps": 12}],
+                            }
+                            for name, key in (("Curl", "curl"), ("Extension", "extension"))
+                        ],
+                    }
+                ],
+            },
+            origin,
+        )
+
+    def _pending_exercises(self, query: str) -> list[dict[str, object]]:
+        response = self.client.get(
+            f"/plan/pending{query}", headers=self.authorization()
+        )
+        self.assertEqual(response.status_code, 200)
+        return response.json()["plans"][0]["sessions"][0]["exercises"]
+
     def _reject_plan(self, plan_id: str) -> None:
         self.client.post(
             f"/plan/{plan_id}/ack",
@@ -453,6 +494,70 @@ class FastAPIIntegrationTests(unittest.TestCase):
             )
             self.assertEqual(rejected.status_code, 422, bad)
         self.assertNotIn("exercise_key", self._stored_plan_exercise())
+
+    def test_pending_strips_superset_group_without_query(self) -> None:
+        plan_id = self._add_superset_plan()
+        for query in ("", "?supersets=0", "?supersets=2"):
+            exercises = self._pending_exercises(query)
+            self.assertEqual([e["name"] for e in exercises], ["Curl", "Extension"])
+            for exercise in exercises:
+                self.assertNotIn("superset_group", exercise)
+                # An older app sees exactly the 0.14 shape.
+                self.assertEqual(set(exercise), {"name", "note", "sets", "bilateral"})
+        self._reject_plan(plan_id)
+
+    def test_pending_keeps_superset_group_with_query(self) -> None:
+        plan_id = self._add_superset_plan()
+        exercises = self._pending_exercises("?supersets=1")
+        self.assertEqual([e["superset_group"] for e in exercises], [1, 1])
+        self._reject_plan(plan_id)
+
+    def test_pending_query_flags_are_independent_for_supersets(self) -> None:
+        plan_id = self._add_superset_plan()
+        newer = {"laterality", "exercise_key", "superset_group"}
+        for query, kept in (
+            ("?laterality=1", {"laterality"}),
+            ("?exercise_key=1", {"exercise_key"}),
+            ("?supersets=1", {"superset_group"}),
+            ("?laterality=1&supersets=1", {"laterality", "superset_group"}),
+            ("?laterality=1&exercise_key=1", {"laterality", "exercise_key"}),
+            ("?laterality=1&exercise_key=1&supersets=1", newer),
+        ):
+            for exercise in self._pending_exercises(query):
+                self.assertEqual(set(exercise) & newer, kept, query)
+        self._reject_plan(plan_id)
+
+    def test_capabilities_lists_exercise_superset(self) -> None:
+        response = self.client.get("/capabilities", headers=self.authorization())
+        self.assertEqual(response.status_code, 200)
+        names = response.json()["snapshot_capabilities"]
+        self.assertIn("exercise_superset_v1", names)
+        self.assertEqual(names, sorted(names))
+
+    def test_snapshot_accepts_optional_superset_group(self) -> None:
+        for group in (1, 64):
+            accepted = self.client.post(
+                "/ingest",
+                headers=self.authorization(),
+                json=self._plan_snapshot(superset_group=group),
+            )
+            self.assertEqual(accepted.status_code, 200)
+            self.assertEqual(self._stored_plan_exercise()["superset_group"], group)
+
+        without = self.client.post(
+            "/ingest", headers=self.authorization(), json=self._plan_snapshot()
+        )
+        self.assertEqual(without.status_code, 200)
+        self.assertNotIn("superset_group", self._stored_plan_exercise())
+
+        for bad in (0, 65, True, 1.0, 1.5, "1"):
+            rejected = self.client.post(
+                "/ingest",
+                headers=self.authorization(),
+                json=self._plan_snapshot(superset_group=bad),
+            )
+            self.assertEqual(rejected.status_code, 422, bad)
+        self.assertNotIn("superset_group", self._stored_plan_exercise())
 
     def test_unconfirmed_workout_scope_preserves_atomically_and_validates_strictly(
         self,

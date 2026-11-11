@@ -31,6 +31,7 @@ CAPABILITIES = {
         "apple_hrv_v1",
         "exercise_catalog_v1",
         "exercise_laterality_v1",
+        "exercise_superset_v1",
     ]
 }
 
@@ -235,7 +236,7 @@ class SnapshotV2IntegrationTests(unittest.TestCase):
         self.assertEqual({key: stored[key] for key in lists}, lists)
 
     def test_a_snapshot_of_app_0_22_is_accepted_and_keeps_the_stored_lists(self) -> None:
-        newer = app_0_22_snapshot(exercise_key="one_arm_row")
+        newer = app_0_22_snapshot(exercise_key="one_arm_row", superset_group=1)
         self.assertEqual(self.ingest(newer).status_code, 200)
         self.assertEqual(self.stored(), newer)
 

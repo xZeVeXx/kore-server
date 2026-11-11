@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 import re
 import uuid
@@ -37,6 +38,7 @@ EXERCISE_KEY_PATTERN = (
     r"|custom:[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})$"
 )
 _EXERCISE_KEY = re.compile(EXERCISE_KEY_PATTERN)
+MAXIMUM_SUPERSET_GROUP = 64
 
 _PLAN_PROPOSAL_KEYS = frozenset(
     {
@@ -75,6 +77,7 @@ _EXERCISE_KEYS = frozenset(
         "bilateral",
         "laterality",
         "exercise_key",
+        "superset_group",
     }
 )
 _LATERALITIES = frozenset({"both", "two_dumbbells", "single"})
@@ -385,8 +388,30 @@ def validate_and_normalize_plan(
                 if type(exercise_key) is not str or not _EXERCISE_KEY.fullmatch(exercise_key):
                     raise InvalidPlanProposal("exercise_key is not a well-formed key")
                 normalized_exercise["exercise_key"] = exercise_key
+            if "superset_group" in exercise:
+                superset_group = exercise["superset_group"]
+                if (
+                    type(superset_group) is not int
+                    or not 1 <= superset_group <= MAXIMUM_SUPERSET_GROUP
+                ):
+                    raise InvalidPlanProposal(
+                        "superset_group must be an integer from 1 to 64"
+                    )
+                normalized_exercise["superset_group"] = superset_group
 
             normalized_exercises.append(normalized_exercise)
+        # Per session: every number stands on one unbroken run of at least two exercises.
+        seen_groups: set[int] = set()
+        for group, run in itertools.groupby(
+            exercise.get("superset_group") for exercise in normalized_exercises
+        ):
+            if group is None:
+                continue
+            if group in seen_groups or len(list(run)) < 2:
+                raise InvalidPlanProposal(
+                    "superset_group must mark at least two adjacent exercises"
+                )
+            seen_groups.add(group)
         normalized_session["exercises"] = normalized_exercises
         normalized_sessions.append(normalized_session)
 

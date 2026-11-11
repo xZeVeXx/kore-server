@@ -54,6 +54,7 @@ SNAPSHOT_CAPABILITIES = (
     "apple_hrv_v1",
     "exercise_catalog_v1",
     "exercise_laterality_v1",
+    "exercise_superset_v1",
 )
 
 
@@ -149,14 +150,20 @@ def ingest(snapshot: Snapshot) -> dict[str, bool]:
 def pending_plans(
     laterality: int = 0,
     exercise_key: int = 0,
+    supersets: int = 0,
 ) -> dict[str, list[dict[str, object]]]:
     plans = store.pending_plans(ORIGIN_POLICY.principal)
     # An app that does not know a newer exercise field rejects the unknown key, so each one is
     # sent only to an app that asks for it. `bilateral` already carries the derived value for
-    # `laterality`, and the exercise name stands in for `exercise_key`.
+    # `laterality`, the exercise name stands in for `exercise_key`, and without `superset_group`
+    # the exercises simply run one after the other.
     stripped = [
         field
-        for field, asked in (("laterality", laterality), ("exercise_key", exercise_key))
+        for field, asked in (
+            ("laterality", laterality),
+            ("exercise_key", exercise_key),
+            ("superset_group", supersets),
+        )
         if asked != 1
     ]
     if stripped:

@@ -17,7 +17,7 @@ Phasen, SRI), Body Battery, Strain, Trainingslast (sRPE-Woche, ACWR, EWMA),
 `app_recommendation_today` (evidenzbasierte Tagesempfehlung der App), letzte Workouts mit
 Ist-Leistung je Übung (bester Satz, e1RM) und `plans`. Pläne enthalten stabile Plan-, Session- und
 Übungs-IDs, Session-Art, Cardioziele, einzelne Sollsätze inklusive `reps_max`, Pausen,
-Aufwärmkonfiguration, `bilateral`, `laterality` und `exercise_key`.
+Aufwärmkonfiguration, `bilateral`, `laterality`, `exercise_key` und `superset_group`.
 
 1. Nutze ZUERST diesen Kontext — er ist frischer als jeder Tool-Call. Behaupte aber nie
    Vollständigkeit, wenn `briefing_truncated=true` oder `plans_scope.complete=false` ist.
@@ -105,6 +105,11 @@ Wenn du einen Plan vorschlägst oder aus deinen Notizen in den Chat stellst, pos
   zusätzlich Pflicht. Erfinde keine Schlüssel: Passt keiner, lass das Feld weg — die App fragt dann nach.
   `exercise_key` ist nicht `exercise_id`: `exercise_id` bezeichnet die Zeile im Plan und wird wie bisher exakt
   übernommen.
+- `superset_group` (optional) verbindet benachbarte Übungen einer Einheit: gleiche Zahl = ein Supersatz (zwei
+  Übungen) oder Zirkel (drei oder mehr). Die Sätze laufen abwechselnd ohne Pause, die Pause (`rest_seconds`
+  der ersten Übung) kommt nach jeder Runde. Eine Zahl an nur einer Übung oder an nicht benachbarten Übungen
+  ist ungültig. Lässt du das Feld in einer Einheit ganz weg, bleiben vorhandene Supersätze der Person
+  bestehen.
 - Bei einer sicher per Session-ID zugeordneten bestehenden Cardio-Session erhält ein ausgelassenes
   `cardio_target` das lokale Ziel. `cardio_target:{}` setzt ausdrücklich „freies Ziel“. Bei einer
   neuen Cardio-Session oder einem Wechsel von Kraft zu Cardio bedeutet Weglassen ebenfalls freies

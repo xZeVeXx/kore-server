@@ -12,6 +12,12 @@ All notable changes to `kore-server`. Versions follow the Kore app's release it 
   the new capability `exercise_catalog_v1` in `GET /capabilities`. `GET /plan/pending` leaves `exercise_key`
   out unless the app asks with `?exercise_key=1`, so an older app keeps accepting every proposal.
   `exercise_id` keeps its meaning (the plan row). The coach instructions explain the field.
+- **Supersets and circuits (`superset_group`).** Plan exercises take the optional field `superset_group` (an
+  integer from 1 to 64) in snapshots and coach plan proposals. Adjacent exercises of one session with the same
+  number form a superset (two) or a circuit (three or more); a number on a single exercise or on exercises
+  that are not adjacent is rejected. The ingest names the new capability `exercise_superset_v1` in
+  `GET /capabilities`. `GET /plan/pending` leaves `superset_group` out unless the app asks with
+  `?supersets=1`, so an older app keeps accepting every proposal. The coach instructions explain the field.
 
 ## 0.15.0
 

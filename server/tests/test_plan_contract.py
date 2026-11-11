@@ -351,6 +351,110 @@ class PlanContractTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValidationError):
                 PlanExercise(**base, exercise_key=bad)
 
+    @staticmethod
+    def grouped_plan(*groups: object) -> dict[str, object]:
+        """One strength session with one exercise per entry; `None` leaves the field out."""
+        plan = strength_plan()
+        exercises = []
+        for index, group in enumerate(groups):
+            exercise: dict[str, object] = {
+                "name": f"Exercise {index}",
+                "rest_seconds": 60 + index,
+                "sets": [{"weight_kg": 20, "reps": 10}],
+            }
+            if group is not None:
+                exercise["superset_group"] = group
+            exercises.append(exercise)
+        plan["sessions"][0]["exercises"] = exercises
+        return plan
+
+    def normalized_groups(self, plan: dict[str, object]) -> list[object]:
+        exercises = validate_and_normalize_plan(plan)["sessions"][0]["exercises"]
+        return [exercise.get("superset_group") for exercise in exercises]
+
+    def test_superset_group_accepted_for_two_adjacent_exercises(self) -> None:
+        for groups in ((1, 1), (None, 64, 64), (2, 2, None, 1, 1), (1, 1, 2, 2)):
+            with self.subTest(groups=groups):
+                plan = self.grouped_plan(*groups)
+                self.assertEqual(self.normalized_groups(plan), list(groups))
+
+        # Different rests inside a group are fine; the app takes the first member's.
+        exercises = validate_and_normalize_plan(self.grouped_plan(1, 1))["sessions"][0]["exercises"]
+        self.assertEqual([e["rest_seconds"] for e in exercises], [60, 61])
+        self.assertTrue(all(type(e["superset_group"]) is int for e in exercises))
+
+        # Without the field nothing is invented.
+        legacy = validate_and_normalize_plan(strength_plan())["sessions"][0]["exercises"][0]
+        self.assertNotIn("superset_group", legacy)
+
+    def test_superset_group_accepted_for_circuit_of_three(self) -> None:
+        self.assertEqual(self.normalized_groups(self.grouped_plan(3, 3, 3)), [3, 3, 3])
+        self.assertEqual(
+            self.normalized_groups(self.grouped_plan(None, 5, 5, 5, 5, None)),
+            [None, 5, 5, 5, 5, None],
+        )
+
+    def test_superset_group_is_counted_per_session(self) -> None:
+        # The same number in two sessions marks two separate supersets.
+        plan = self.grouped_plan(1, 1)
+        second = copy.deepcopy(plan["sessions"][0])
+        second["session_id"] = str(uuid.uuid4())
+        second["name"] = "Pull"
+        plan["sessions"].append(second)
+        normalized = validate_and_normalize_plan(plan)
+        for session in normalized["sessions"]:
+            self.assertEqual([e["superset_group"] for e in session["exercises"]], [1, 1])
+
+        # One member in each of two sessions is one member twice, not a pair.
+        plan = self.grouped_plan(1)
+        second = copy.deepcopy(plan["sessions"][0])
+        second["session_id"] = str(uuid.uuid4())
+        plan["sessions"].append(second)
+        self.assertInvalid(plan)
+
+    def test_superset_group_rejected_for_single_member(self) -> None:
+        for groups in ((1,), (1, None), (None, 7, None), (1, 1, 2), (1, 2)):
+            with self.subTest(groups=groups):
+                self.assertInvalid(self.grouped_plan(*groups))
+        with self.assertRaisesRegex(
+            InvalidPlanProposal,
+            "superset_group must mark at least two adjacent exercises",
+        ):
+            validate_and_normalize_plan(self.grouped_plan(1, None))
+
+    def test_superset_group_rejected_when_members_not_adjacent(self) -> None:
+        for groups in ((1, None, 1), (1, 2, 1, 2), (1, 1, None, 1), (1, 1, 2, 2, 1, 1)):
+            with self.subTest(groups=groups):
+                self.assertInvalid(self.grouped_plan(*groups))
+        with self.assertRaisesRegex(
+            InvalidPlanProposal,
+            "superset_group must mark at least two adjacent exercises",
+        ):
+            validate_and_normalize_plan(self.grouped_plan(1, None, 1))
+
+    def test_superset_group_rejected_out_of_range(self) -> None:
+        for value in (0, 65, -1, True, False, 1.0, 1.5, "1", None, [1], math.nan):
+            plan = self.grouped_plan(1, 1)
+            for exercise in plan["sessions"][0]["exercises"]:
+                exercise["superset_group"] = value
+            with self.subTest(value=value):
+                self.assertInvalid(plan)
+        self.assertEqual(self.normalized_groups(self.grouped_plan(1, 1)), [1, 1])
+        self.assertEqual(self.normalized_groups(self.grouped_plan(64, 64)), [64, 64])
+
+    def test_superset_group_in_the_coach_tool_model(self) -> None:
+        from models import PlanExercise
+        from pydantic import ValidationError
+
+        base = {"name": "Bench Press", "sets": [{"weight_kg": 60, "reps": 8}]}
+        for group in (1, 64):
+            dumped = PlanExercise(**base, superset_group=group).model_dump(exclude_none=True)
+            self.assertEqual(dumped["superset_group"], group)
+        self.assertNotIn("superset_group", PlanExercise(**base).model_dump(exclude_none=True))
+        for bad in (0, 65, True, 1.0, "1"):
+            with self.subTest(bad=bad), self.assertRaises(ValidationError):
+                PlanExercise(**base, superset_group=bad)
+
     def test_explicit_null_advanced_fields_are_not_treated_as_omission(self) -> None:
         mutations: list[dict[str, object]] = []
         for key in (

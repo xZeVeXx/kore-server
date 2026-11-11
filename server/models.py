@@ -25,6 +25,7 @@ from plan_contract import (
     MAXIMUM_CARDIO_DURATION_MINUTES,
     MAXIMUM_REPETITIONS,
     MAXIMUM_REST_SECONDS,
+    MAXIMUM_SUPERSET_GROUP,
     MAXIMUM_WARMUP_SETS,
     MAXIMUM_WARMUP_WEIGHT_KG,
     MAXIMUM_WEIGHT_KG,
@@ -126,6 +127,10 @@ class PlanExercise(BaseModel):
     exercise_key: Annotated[
         str,
         Field(pattern=EXERCISE_KEY_PATTERN, strict=True),
+    ] | SkipJsonSchema[None] = None
+    superset_group: Annotated[
+        int,
+        Field(ge=1, le=MAXIMUM_SUPERSET_GROUP, strict=True),
     ] | SkipJsonSchema[None] = None
 
 
@@ -356,6 +361,9 @@ class SnapshotExerciseDTO(StrictSnapshotModel):
     laterality: Optional[Literal["both", "two_dumbbells", "single"]] = None
     exercise_key: Optional[
         Annotated[str, Field(pattern=EXERCISE_KEY_PATTERN, strict=True)]
+    ] = None
+    superset_group: Optional[
+        Annotated[int, Field(ge=1, le=MAXIMUM_SUPERSET_GROUP, strict=True)]
     ] = None
 
 

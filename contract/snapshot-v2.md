@@ -1,6 +1,6 @@
 # Snapshot v2: steps, body, nutrition
 
-Capabilities: `activity_body_nutrition_v1`, `apple_hrv_v1`, `exercise_catalog_v1` and `exercise_laterality_v1` (ingest `GET /capabilities`). All are
+Capabilities: `activity_body_nutrition_v1`, `apple_hrv_v1`, `exercise_catalog_v1`, `exercise_laterality_v1` and `exercise_superset_v1` (ingest `GET /capabilities`). All are
 **optional** for the app and not in [`app-required-capabilities.json`](app-required-capabilities.json),
 which lists what the app needs from the bridge. An app that does not see them treats the ingest as an
 older server: it keeps syncing and leaves out the fields the capability stands for.
@@ -12,7 +12,7 @@ device's token ([`pairing-v1.md`](pairing-v1.md)). No request body.
 
 | Request | Answer |
 | --- | --- |
-| valid token | `200 {"snapshot_capabilities": ["activity_body_nutrition_v1", "apple_hrv_v1", "exercise_catalog_v1", "exercise_laterality_v1"]}`, names sorted |
+| valid token | `200 {"snapshot_capabilities": ["activity_body_nutrition_v1", "apple_hrv_v1", "exercise_catalog_v1", "exercise_laterality_v1", "exercise_superset_v1"]}`, names sorted |
 | missing or wrong token | `401 {"detail": "Unauthorized"}`, as on every protected route |
 | valid token, ingest v0.13.0 | `404`: the route does not exist there |
 
@@ -27,6 +27,7 @@ JSON, a body larger than 4 KiB) means "no capabilities"; the sync still runs.
 | `apple_hrv_v1` | leaves out `hrv_kind`, `hrv_method_effective` and `hrv_source` when one of them is `appleRMSSD` or `appleRecoveryRMSSD`; `hrv_ms` and every other field stay | sends them |
 | `exercise_laterality_v1` | sends no `laterality` on plan exercises (`bilateral` stays) and asks `GET /plan/pending` without `?laterality=1` | sends `laterality` (`both`, `two_dumbbells` or `single`) on plan exercises and asks `GET /plan/pending?laterality=1` |
 | `exercise_catalog_v1` | sends no `exercise_key` on plan exercises and asks `GET /plan/pending` without `?exercise_key=1` | sends `exercise_key` on plan exercises that have one and asks `GET /plan/pending?exercise_key=1` |
+| `exercise_superset_v1` | sends no `superset_group` on plan exercises and asks `GET /plan/pending` without `?supersets=1` | sends `superset_group` on plan exercises that are part of a superset or circuit and asks `GET /plan/pending?supersets=1` |
 | `activity_body_nutrition_v1` | sends none of `steps`, `body`, `nutrition` | always sends `steps` and `body` (possibly empty) and `nutrition` (empty while nutrition sharing is off or Health access to it is missing) |
 
 ## Exercise `laterality`
@@ -51,6 +52,20 @@ value is rejected. `name` stays required. `exercise_id` keeps its meaning: the U
 `?exercise_key=1` (any other value, including `0`, strips it), because an app without the capability
 rejects unknown keys. The query flags are independent: `?laterality=1` alone keeps `laterality` and strips
 `exercise_key`, and the other way round. Apps that never send the field keep working unchanged.
+
+## Exercise `superset_group`
+
+Optional field on an exercise in a plan snapshot (`plans[].sessions[].exercises[]`) and in a coach plan
+proposal: a JSON integer from **1** to **64** (not a boolean, a string or `1.0`); any other value is
+rejected. Exercises of one session with the same number form a superset (two) or a circuit (three or
+more); the numbers are counted per session. In a coach plan proposal every number must stand on at least
+two exercises of the session and these must be adjacent, otherwise the proposal is rejected
+(`superset_group must mark at least two adjacent exercises`); a snapshot is checked for the range only.
+Different `rest_seconds` inside a group are allowed, the app takes the first exercise's.
+`GET /plan/pending` removes `superset_group` from every exercise unless the request carries exactly
+`?supersets=1` (any other value, including `0`, strips it), because an app without the capability rejects
+unknown keys; it then runs the exercises one after the other. The flag is independent of `?laterality=1`
+and `?exercise_key=1`. Apps that never send the field keep working unchanged.
 
 ## Lists in `POST /ingest`
 
