@@ -25,6 +25,15 @@ All notable changes to `kore-server`. Versions follow the Kore app's release it 
   stores them, and adds one fixed sentence telling the coach that patterns are associations, not causes.
   Without the keys the prompt is unchanged. `POST /coach/adjust-today` rejects the keys. The soul file has a
   new section „Muster, Journal und Läufe“; copy it into your Hermes profile when you upgrade.
+- **Kore's own evaluations in the coach context (optional).** New optional capability
+  `health_insights_context_v1`. With it, an app whose owner shares health context with the coach sends up to
+  eight more context keys in the health chat: `feeling_drivers`, `zone_weeks`, `body_trend`,
+  `illness_reentry`, `daylight`, `mobility`, `nutrition` and `cycle_outlook` (contract:
+  [`contract/health-insights-context-v1.md`](contract/health-insights-context-v1.md)). Each carries what the
+  app itself shows the person, and only for areas that are switched on in the app. The bridge checks their
+  shape, never stores them, and adds one fixed sentence: observations, no diagnosis, no statement on
+  fertility, ovulation or contraception. Without the keys the prompt is unchanged.
+  `POST /coach/adjust-today` rejects the keys. The soul file has a new section „Kores Auswertungen“.
 
 ### Upgrading from 0.15.0
 
@@ -33,13 +42,14 @@ Check out the tag, verify its commit, rebuild the containers and restart the bri
 the `## Kore-App-Chat` section in the profile's `SOUL.md` with the current
 [`hermes/kore-app-chat-soul.md`](hermes/kore-app-chat-soul.md) (the README command does it with a backup;
 `kore-doctor` flags an outdated section): it explains `exercise_key` and `superset_group` and has the new
-section „Muster, Journal und Läufe“. No new variable, no `.env` or `bridge.env` changes; paired devices stay
+sections „Muster, Journal und Läufe“ and „Kores Auswertungen“. No new variable, no `.env` or `bridge.env` changes; paired devices stay
 paired.
 
 A v0.15.0 server keeps working with the newer app: it does not find `exercise_catalog_v1` and
 `exercise_superset_v1` in the ingest's `GET /capabilities` and leaves `exercise_key` and `superset_group`
 out; it does not find `patterns_context_v1` in the bridge's `/health` and keeps the sharing of patterns,
-journal and runs switched off. An older app against this server sends none of the new fields and keeps
+journal and runs switched off; it does not find `health_insights_context_v1` and sends none of the eight
+evaluation keys. An older app against this server sends none of the new fields and keeps
 working as before.
 
 ## 0.15.0

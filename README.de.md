@@ -1229,7 +1229,13 @@ App spricht:
   `patterns_context_v1`, Einzelheiten in
   [`contract/patterns-context-v1.md`](contract/patterns-context-v1.md)); die Bridge prüft ihre Form
   (sonst `400`), speichert nichts und hängt bei `patterns` den festen Satz `[KORE-MUSTER …]` hinter
-  den Kontext. `POST /coach/adjust-today` lehnt sie ab.
+  den Kontext. `POST /coach/adjust-today` lehnt sie ab. Dasselbe gilt für die acht optionalen
+  Schlüssel mit Kores eigenen Auswertungen (`feeling_drivers`, `zone_weeks`, `body_trend`,
+  `illness_reentry`, `daylight`, `mobility`, `nutrition`, `cycle_outlook`; Fähigkeit
+  `health_insights_context_v1`, Einzelheiten in
+  [`contract/health-insights-context-v1.md`](contract/health-insights-context-v1.md)): Formprüfung
+  (sonst `400`), nichts gespeichert, der feste Satz `[KORE-AUSWERTUNGEN …]` hinter dem Kontext,
+  von `POST /coach/adjust-today` abgelehnt.
 - Mit zusätzlichem `client_message_id` (kanonische UUID) startet `POST /coach` einen Turn-Auftrag und
   antwortet sofort `202 {turn_id, status}`; dieselbe `client_message_id` im selben Chat liefert
   denselben Turn. Läuft im Chat schon ein Turn: `409`. Hermes-Läufe sind für die ganze Bridge auf zwei

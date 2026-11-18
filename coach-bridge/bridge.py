@@ -245,6 +245,9 @@ BRIDGE_CAPABILITIES = (
     # 0.16: optionale Kontext-Schluessel patterns, journal_14d, runs_6w im Health-Chat
     # (contract/patterns-context-v1.md); nicht im Pflichtvertrag der App.
     "patterns_context_v1",
+    # 0.16: optionale Kontext-Schluessel mit Kores Auswertungen im Health-Chat
+    # (contract/health-insights-context-v1.md); nicht im Pflichtvertrag der App.
+    "health_insights_context_v1",
 )
 
 # Werkzeugsatz im App-Chat: eine positive Liste. Ohne -t
@@ -1101,6 +1104,63 @@ def patterns_directive(context) -> str:
     return PATTERNS_DIRECTIVE if isinstance(context, dict) and "patterns" in context else ""
 
 
+INSIGHTS_CONTEXT_KEYS = (
+    "feeling_drivers", "zone_weeks", "body_trend", "illness_reentry", "daylight", "mobility",
+    "nutrition", "cycle_outlook",
+)
+_INSIGHTS_MAX_KEY_BYTES = 8 * 1024
+_INSIGHTS_MAX_LIST = 16
+
+
+def _list_too_long(value) -> bool:
+    if isinstance(value, list):
+        return len(value) > _INSIGHTS_MAX_LIST or any(_list_too_long(entry) for entry in value)
+    if isinstance(value, dict):
+        return any(_list_too_long(entry) for entry in value.values())
+    return False
+
+
+def insights_context_error(context):
+    """Form der acht Auswertungs-Schluessel (health_insights_context_v1). Prueft nur, was da ist:
+    jeder ein JSON-Objekt, Zeichenketten hoechstens 400 Zeichen, Listen hoechstens 16 Eintraege,
+    je Schluessel hoechstens 8 KB. Unbekannte Felder bleiben erlaubt. Gibt den Namen der
+    verletzten Stelle zurueck (nie einen Wert) oder None."""
+    if not isinstance(context, dict):
+        return None
+    for key in INSIGHTS_CONTEXT_KEYS:
+        if key not in context:
+            continue
+        value = context[key]
+        if not isinstance(value, dict):
+            return key
+        if _strings_too_long_or_note(value, forbid_note=False):
+            return f"{key}.strings"
+        if _list_too_long(value):
+            return f"{key}.lists"
+        size = len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        if size > _INSIGHTS_MAX_KEY_BYTES:
+            return f"{key}.size"
+    return None
+
+
+# Nur wenn der Kontext einen der acht Schluessel traegt: ein fester Satz hinter dem Kontext (und
+# hinter dem Muster-Satz), vor der Herkunfts-Anweisung. Weiche Massnahme wie die anderen Direktiven.
+INSIGHTS_DIRECTIVE = (
+    "[KORE-AUSWERTUNGEN — BRIDGE-AUTORITATIV] feeling_drivers, zone_weeks, body_trend, "
+    "illness_reentry, daylight, mobility, nutrition und cycle_outlook sind Kores eigene "
+    "Auswertungen, so wie die Person sie in der App sieht. Nenne sie als Beobachtung und frag "
+    "nach, wenn dir etwas fehlt. Leite daraus keine Krankheit und keine Diagnose ab und nenne "
+    "keinen Krankheitsnamen. Triff keine Aussage zu Fruchtbarkeit, Eisprung oder Verhütung. Der "
+    "Ausblick auf die Periode ist ein Fenster, keine Zusage."
+)
+
+
+def insights_directive(context) -> str:
+    if isinstance(context, dict) and any(key in context for key in INSIGHTS_CONTEXT_KEYS):
+        return INSIGHTS_DIRECTIVE
+    return ""
+
+
 def momentum_safety_state(context, now=None):
     """Classify only pressure safety; never recompute a streak or action."""
     if not isinstance(context, dict) or "kore_momentum" not in context:
@@ -1237,6 +1297,9 @@ def consent_contract_error(data, require_health: bool = False):
             return 400, {"error": "kore_momentum entspricht nicht dem unterstützten Vertrag"}
         if "context" in data and patterns_context_error(data["context"]):
             return 400, {"error": "patterns, journal_14d oder runs_6w entspricht nicht dem "
+                                  "unterstützten Vertrag"}
+        if "context" in data and insights_context_error(data["context"]):
+            return 400, {"error": "Kores Auswertungen im Kontext entsprechen nicht dem "
                                   "unterstützten Vertrag"}
     elif "context" in data or "consent_scope_version" in data:
         return 400, {"error": "Health-Kontext ohne Freigabe verworfen"}
@@ -1472,6 +1535,8 @@ def _prompt_body(message: str, context, health_context_allowed: bool, origin_tic
         raise ValueError("kore_momentum does not match the supported contract")
     if patterns_context_error(context):
         raise ValueError("patterns context does not match the supported contract")
+    if insights_context_error(context):
+        raise ValueError("insights context does not match the supported contract")
     ctx = json.dumps(
         context,
         ensure_ascii=False,
@@ -1483,11 +1548,13 @@ def _prompt_body(message: str, context, health_context_allowed: bool, origin_tic
     safety_suffix = f"\n\n{safety}" if safety else ""
     patterns = patterns_directive(context)
     patterns_suffix = f"\n\n{patterns}" if patterns else ""
+    insights = insights_directive(context)
+    insights_suffix = f"\n\n{insights}" if insights else ""
     return (
         f"{message}\n\n"
         f"[KORE-KONTEXT] Aktuelles Tagesbild aus der Kore-App — nutze ZUERST diese Daten, "
         f"MCP-Tools nur für Älteres, das hier fehlt:\n```json\n{ctx}\n```"
-        f"{safety_suffix}{patterns_suffix}\n\n{origin_instruction}"
+        f"{safety_suffix}{patterns_suffix}{insights_suffix}\n\n{origin_instruction}"
     )
 
 
@@ -3366,6 +3433,9 @@ def adjust_today(data) -> tuple:
     # Muster, Journal und Laeufe gehoeren nur in den Chat, nie in die Tages-Anpassung.
     if any(key in data.get("context", {}) for key in PATTERNS_CONTEXT_KEYS):
         return 400, {"error": "patterns, journal_14d und runs_6w gelten nicht für die Tages-Anpassung"}
+    # Ebenso Kores Auswertungen (health_insights_context_v1).
+    if any(key in data.get("context", {}) for key in INSIGHTS_CONTEXT_KEYS):
+        return 400, {"error": "Kores Auswertungen gelten nicht für die Tages-Anpassung"}
     session_json = data.get("session")
     if not validate_session(session_json):
         return 400, {"error": "session fehlt oder ist ungültig"}
