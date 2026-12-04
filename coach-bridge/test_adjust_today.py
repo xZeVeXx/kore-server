@@ -131,6 +131,82 @@ class ReductionCheckTests(unittest.TestCase):
                 self.assertEqual(bridge.adjustment_escalates(original, session), escalates)
 
 
+PLANK_ID = "123e4567-e89b-42d3-a456-426614174004"
+
+# 0.31: Unterarmstuetz ist eine Zeituebung, reps sind Sekunden. Die App schickt in der Session kein Mass.
+TIMED_ORIGINAL = {
+    "session_id": SESSION_ID,
+    "name": "Rumpf",
+    "exercises": [
+        copy.deepcopy(ORIGINAL["exercises"][0]),
+        {
+            "exercise_id": PLANK_ID,
+            "name": "Unterarmstütz",
+            "note": "",
+            "sets": [
+                {"weight_kg": 0, "reps": 600},
+                {"weight_kg": 0, "reps": 30, "reps_max": 600},
+            ],
+        },
+    ],
+}
+
+
+def timed_adjusted(change):
+    session = copy.deepcopy(TIMED_ORIGINAL)
+    change(session)
+    return session
+
+
+class SetTargetBoundTests(unittest.TestCase):
+    """Obergrenze eines Satzziels: 600 (Sekunden einer Zeituebung), die App prueft je Mass."""
+
+    def test_time_targets_up_to_600_seconds_are_valid(self):
+        self.assertEqual(bridge.MAX_SET_TARGET, 600)
+        self.assertTrue(bridge.validate_session(TIMED_ORIGINAL))
+
+    def test_601_is_rejected_for_reps_and_reps_max(self):
+        for index, values in ((0, {"reps": 601}), (1, {"reps_max": 601})):
+            with self.subTest(values=values):
+                session = timed_adjusted(lambda s: s["exercises"][1]["sets"][index].update(values))
+                self.assertFalse(bridge.validate_session(session))
+
+    def test_shorter_hold_is_a_reduction_longer_is_an_escalation(self):
+        for value, escalates in ((599, False), (5, False), (600, False), (601, True)):
+            with self.subTest(reps=value):
+                session = timed_adjusted(lambda s: s["exercises"][1]["sets"][0].update(reps=value))
+                self.assertEqual(bridge.adjustment_escalates(TIMED_ORIGINAL, session), escalates)
+        narrower = timed_adjusted(lambda s: s["exercises"][1]["sets"][1].update(reps_max=300))
+        self.assertFalse(bridge.adjustment_escalates(TIMED_ORIGINAL, narrower))
+
+    def test_repetitions_never_rise_above_the_request(self):
+        # Die Session nennt das Mass nicht; die Grenze einer Kraftuebung ist ihr bisheriger Wert
+        # (die App schickt hoechstens 50 Wiederholungen und prueft die Antwort je Mass).
+        for value in (9, 50, 51, 600):
+            with self.subTest(reps=value):
+                session = adjusted(lambda s: bench(s)["sets"][0].update(reps=value))
+                self.assertTrue(bridge.adjustment_escalates(ORIGINAL, session))
+
+    def test_a_reps_unit_written_by_the_model_is_an_escalation(self):
+        # reps_unit gehoert nicht zum Antwortvertrag: ein neues Feld gilt wie jede Ergaenzung als Steigerung.
+        for target in ("exercise", "set"):
+            with self.subTest(target=target):
+                session = timed_adjusted(
+                    (lambda s: s["exercises"][1].update(reps_unit="seconds")) if target == "exercise"
+                    else (lambda s: s["exercises"][1]["sets"][0].update(reps_unit="seconds"))
+                )
+                self.assertTrue(bridge.adjustment_escalates(TIMED_ORIGINAL, session))
+
+    def test_a_session_of_an_older_app_without_reps_unit_is_unchanged(self):
+        # 0.30 kennt keine Zeituebungen und schickt kein reps_unit, weder in der Session noch im Kontext.
+        self.assertTrue(bridge.validate_session(ORIGINAL))
+        self.assertFalse(bridge.adjustment_escalates(ORIGINAL, adjusted(REDUCTIONS["weniger Wiederholungen"])))
+
+    def test_the_instruction_explains_seconds(self):
+        self.assertIn('reps_unit: "seconds"', bridge.ADJUST_INSTRUCTION)
+        self.assertIn("Sekunden", bridge.ADJUST_INSTRUCTION)
+
+
 class AdjustTodayEndpointTests(unittest.TestCase):
     def setUp(self):
         for name, value in (
@@ -182,6 +258,25 @@ class AdjustTodayEndpointTests(unittest.TestCase):
         code, payload = self.adjust({"session": {**session, "extra": 1}})
         self.assertEqual(code, 200)
         self.assertEqual(set(payload["session"]), {"name", "exercises"})
+
+    def test_a_time_exercise_up_to_600_seconds_is_adjusted(self):
+        # 0.31: Bei Zeituebungen zaehlt reps Sekunden. Die Session der App nennt das Mass nicht,
+        # der Kontext markiert die Uebung mit reps_unit; die Bridge prueft nur die aeussere Grenze 600.
+        self.run_hermes.side_effect = hermes_process(reply_stream(json.dumps({
+            "session": timed_adjusted(lambda s: s["exercises"][1]["sets"][0].update(reps=480)),
+            "rationale": "kürzer halten", "changes": ["Unterarmstütz: 480 s"],
+        })))
+        code, payload = bridge.adjust_today({
+            "session": copy.deepcopy(TIMED_ORIGINAL),
+            "health_context_allowed": True,
+            "consent_scope_version": bridge.CONSENT_SCOPE_VERSION,
+            "context": {"readiness": 40, "plans": [{"sessions": [{"exercises": [
+                {"exercise_id": PLANK_ID.upper(), "name": "Unterarmstütz", "reps_unit": "seconds",
+                 "sets": [{"weight_kg": 0, "reps": 600}]},
+            ]}]}]},
+        })
+        self.assertEqual(code, 200)
+        self.assertEqual(payload["session"]["exercises"][1]["sets"][0]["reps"], 480)
 
     def test_every_escalation_attempt_is_a_502_with_a_fixed_sentence_and_a_code(self):
         for name, change in ESCALATIONS.items():

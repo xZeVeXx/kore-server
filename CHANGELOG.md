@@ -2,6 +2,22 @@
 
 All notable changes to `kore-server`. Versions follow the Kore app's release it is tested with.
 
+## Unreleased
+
+### Changed
+
+- **Time exercises: targets up to 600 seconds.** For a time exercise of the app (plank, side plank,
+  mountain climbers, farmer's walk …) the set target in `reps` counts seconds, 5 to 600. Coach plan
+  proposals (`propose_training_plan`, pending plans) and `POST /coach/adjust-today` now accept `reps` and
+  `reps_max` up to 600 (before: 100 in proposals, 50 in the adjustment). The server and the bridge do not
+  know an exercise's measure, so 600 is only the outer bound; the app checks each measure itself
+  (repetitions up to 50, seconds up to 600). In the adjustment every value may still only sink, so a
+  strength exercise never gets more repetitions than the app sent. No new field and no new capability: the
+  app marks time exercises in the coach context with `reps_unit: "seconds"`, and the adjustment
+  instruction, the tool schema and the soul file (new bullet on time exercises; copy it into your Hermes
+  profile when you upgrade) tell the coach that `reps` means seconds there. An app without time exercises
+  works unchanged.
+
 ## 0.16.0
 
 ### Added

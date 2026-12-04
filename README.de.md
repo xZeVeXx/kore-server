@@ -1258,6 +1258,8 @@ App spricht:
   Übungen oder Sätze weglassen, leichtere Gewichte, weniger Wiederholungen und eine geänderte Notiz
   sind in Ordnung. Die zurückgegebene `session` trägt oben nur `session_id`, `name` und `exercises`;
   was der Coach dort sonst hinschreibt, fällt weg.
+  `reps` und `reps_max` sind höchstens 600: Bei einer Zeitübung (Unterarmstütz, Tragen) zählen sie
+  Sekunden. Die Bridge kennt das Maß nicht; die App prüft Wiederholungen bis 50 und Sekunden bis 600 selbst.
 - `POST /coach/forget` mit `{conversation_id, sessions: [<signierte Referenz>, …]}` oder
   `{scope: "health" | "all"}`: stoppt laufende Turns, löscht ihre Puffer und dann die Hermes-Sessions
   samt Kompressions-Vorgängern. Antwort `{deleted, not_found, failed}`; bestätigt ist das Löschen nur

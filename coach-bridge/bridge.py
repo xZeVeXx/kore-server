@@ -3294,7 +3294,9 @@ ADJUST_INSTRUCTION = (
     "reduzieren, nicht eskalieren (Last 70–100 %, Sätze 50–100 % des Originals); feste "
     "Wiederholungen dürfen nur sinken, bestehende reps/reps_max-Bereiche dürfen weder verändert "
     "noch in feste Wiederholungen umgebaut werden; reps_max darf nur bei einem bereits vorhandenen "
-    "Bereich stehen und muss dort exakt erhalten bleiben. Keine neuen Übungen erfinden; Streichen "
+    "Bereich stehen und muss dort exakt erhalten bleiben. Steht an einer Übung im [KORE-KONTEXT] "
+    '`reps_unit: "seconds"`, ist es eine Zeitübung: dort sind reps (und reps_max) Sekunden, die '
+    "ebenso nur sinken dürfen. Keine neuen Übungen erfinden; Streichen "
     "einzelner Assistance-Übungen ist erlaubt. Behalte exercise_id unverändert bei. Antworte "
     "AUSSCHLIESSLICH "
     'mit reinem JSON ohne Markdown: {"session": {"name": "...", "exercises": [{"name": "...", '
@@ -3314,6 +3316,14 @@ def _bounded_utf8_text(value, maximum_bytes: int) -> bool:
 
 def _exercise_identity(value: str) -> str:
     return value.strip().lower()
+
+
+# Obergrenze eines Satzziels (reps, reps_max) wie im Server (plan_contract.MAXIMUM_SET_TARGET). Die Session
+# der App nennt das Mass einer Uebung nicht: bei Zeituebungen (0.31) zaehlt reps Sekunden, 5 bis 600, sonst
+# Wiederholungen. Die App prueft je Mass selbst (Wiederholungen bis 50, Sekunden bis 600), bevor sie sendet
+# und wenn sie die Antwort liest; in der Antwort begrenzt zusaetzlich adjustment_escalates jeden Wert auf den
+# der Anfrage, eine Kraftuebung kommt also nie ueber ihre bisherigen Wiederholungen.
+MAX_SET_TARGET = 600
 
 
 def validate_session(sess) -> bool:
@@ -3354,12 +3364,12 @@ def validate_session(sess) -> bool:
         for s in sets:
             if not isinstance(s, dict):
                 return False
-            if type(s.get("reps")) is not int or s["reps"] < 1 or s["reps"] > 50:
+            if type(s.get("reps")) is not int or s["reps"] < 1 or s["reps"] > MAX_SET_TARGET:
                 return False
             if "reps_max" in s and (
                 type(s["reps_max"]) is not int
                 or s["reps_max"] <= s["reps"]
-                or s["reps_max"] > 50
+                or s["reps_max"] > MAX_SET_TARGET
             ):
                 return False
             weight = s.get("weight_kg")

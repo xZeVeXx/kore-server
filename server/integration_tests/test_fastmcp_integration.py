@@ -202,6 +202,9 @@ class FastMCPIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "anyOf",
                 set_schema["items"]["properties"]["reps_max"],
             )
+            # Time exercises count seconds in `reps`, up to 600; the app checks each measure.
+            self.assertEqual(set_schema["items"]["properties"]["reps"]["maximum"], 600)
+            self.assertEqual(set_schema["items"]["properties"]["reps_max"]["maximum"], 600)
             result = await client.call_tool(
                 "propose_training_plan",
                 {"plan": plan, "origin_ticket": ticket},

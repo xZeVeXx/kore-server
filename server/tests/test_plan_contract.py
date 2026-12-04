@@ -19,7 +19,7 @@ from origin_ticket import VerifiedOrigin  # noqa: E402
 from plan_contract import (  # noqa: E402
     InvalidPlanProposal,
     MAXIMUM_PENDING_RESPONSE_BYTES,
-    MAXIMUM_REPETITIONS,
+    MAXIMUM_SET_TARGET,
     MAXIMUM_REST_SECONDS,
     MAXIMUM_WARMUP_SETS,
     MAXIMUM_WARMUP_WEIGHT_KG,
@@ -224,6 +224,41 @@ class PlanContractTests(unittest.TestCase):
         ):
             self.assertNotIn(key, legacy_exercise)
         self.assertNotIn("reps_max", legacy_exercise["sets"][0])
+
+    def test_time_exercise_targets_up_to_600_seconds_pass(self) -> None:
+        # The server does not know the measure: `reps` of a plank counts seconds, the app
+        # checks each measure itself. 600 is the outer bound, 601 is rejected.
+        self.assertEqual(MAXIMUM_SET_TARGET, 600)
+        plan = strength_plan()
+        exercise = plan["sessions"][0]["exercises"][0]
+        exercise["name"] = "Plank"
+        exercise["sets"] = [
+            {"weight_kg": 0, "reps": 600},
+            {"weight_kg": 0, "reps": 30, "reps_max": 600},
+            {"weight_kg": 0, "reps": 5},
+        ]
+        normalized = validate_and_normalize_plan(plan)
+        sets = normalized["sessions"][0]["exercises"][0]["sets"]
+        self.assertEqual(sets[0]["reps"], 600)
+        self.assertEqual(sets[1]["reps_max"], 600)
+        self.assertNotIn("reps_unit", normalized["sessions"][0]["exercises"][0])
+
+        for key, value in (("reps", 601), ("reps_max", 601)):
+            invalid = strength_plan()
+            invalid_set = invalid["sessions"][0]["exercises"][0]["sets"][0]
+            invalid_set["reps"] = 30
+            invalid_set[key] = value
+            with self.subTest(key=key, value=value):
+                self.assertInvalid(invalid)
+
+    def test_reps_unit_is_not_part_of_a_proposal(self) -> None:
+        # The measure belongs to the app's exercise, not to the proposal contract.
+        for target in ("exercise", "set"):
+            plan = strength_plan()
+            exercise = plan["sessions"][0]["exercises"][0]
+            (exercise if target == "exercise" else exercise["sets"][0])["reps_unit"] = "seconds"
+            with self.subTest(target=target):
+                self.assertInvalid(plan)
 
     def test_laterality_accepted_and_sets_bilateral(self) -> None:
         for laterality, bilateral in (
@@ -503,14 +538,14 @@ class PlanContractTests(unittest.TestCase):
                 "bilateral": True,
             }
         )
-        exercise["sets"][0]["reps"] = MAXIMUM_REPETITIONS - 1
-        exercise["sets"][0]["reps_max"] = MAXIMUM_REPETITIONS
+        exercise["sets"][0]["reps"] = MAXIMUM_SET_TARGET - 1
+        exercise["sets"][0]["reps_max"] = MAXIMUM_SET_TARGET
         normalized = validate_and_normalize_plan(plan)
         self.assertEqual(
             normalized["sessions"][0]["exercises"][0]["sets"][0][
                 "reps_max"
             ],
-            MAXIMUM_REPETITIONS,
+            MAXIMUM_SET_TARGET,
         )
 
         invalid_values = (
@@ -528,7 +563,7 @@ class PlanContractTests(unittest.TestCase):
             with self.subTest(key=key, value=value):
                 self.assertInvalid(invalid)
 
-        for value in (8, 7, MAXIMUM_REPETITIONS + 1, 8.5, None):
+        for value in (8, 7, MAXIMUM_SET_TARGET + 1, 8.5, None):
             invalid = strength_plan()
             invalid["sessions"][0]["exercises"][0]["sets"][0][
                 "reps_max"
@@ -776,8 +811,8 @@ class PlanContractTests(unittest.TestCase):
                             "sets": [
                                 {
                                     "weight_kg": 1_000,
-                                    "reps": 99,
-                                    "reps_max": 100,
+                                    "reps": MAXIMUM_SET_TARGET - 1,
+                                    "reps_max": MAXIMUM_SET_TARGET,
                                 }
                                 for _ in range(20)
                             ],
@@ -808,7 +843,7 @@ class PlanContractTests(unittest.TestCase):
 
     def test_set_numbers_must_be_finite_exact_and_in_range(self) -> None:
         invalid_weights = [math.nan, math.inf, -0.01, 1_000.01, True, "60"]
-        invalid_repetitions = [False, 0, 101, 1.5, math.inf, "8"]
+        invalid_repetitions = [False, 0, MAXIMUM_SET_TARGET + 1, 1.5, math.inf, "8"]
 
         for value in invalid_weights:
             plan = strength_plan()

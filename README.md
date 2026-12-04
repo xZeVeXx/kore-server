@@ -1217,6 +1217,8 @@ If you write your own bridge for another agent, this is the small protocol the a
   Omitting exercises or sets, lighter weights, fewer repetitions and a changed note are fine. The
   returned `session` carries only `session_id`, `name` and `exercises` at its top level; anything else
   the coach puts there is dropped.
+  `reps` and `reps_max` are at most 600: for a time exercise (plank, carry) they count seconds. The
+  bridge does not know the measure; the app checks repetitions up to 50 and seconds up to 600 itself.
 - `POST /coach/forget` with `{conversation_id, sessions: [<signed reference>, …]}` or
   `{scope: "health" | "all"}`: stops running turns, deletes their buffers and then the Hermes
   sessions including compression predecessors. Reply `{deleted, not_found, failed}`; deletion is

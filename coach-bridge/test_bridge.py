@@ -976,7 +976,7 @@ class BridgePrivacyTests(unittest.TestCase):
             "name": "n" * 128,
             "note": "n" * 512,
             "sets": [
-                {"weight_kg": 1_000.0, "reps": 49, "reps_max": 50}
+                {"weight_kg": 1_000.0, "reps": 599, "reps_max": 600}
                 for _ in range(20)
             ],
         }

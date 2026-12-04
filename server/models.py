@@ -23,7 +23,7 @@ from plan_contract import (
     EXERCISES_PER_SESSION,
     MAXIMUM_CARDIO_DISTANCE_KM,
     MAXIMUM_CARDIO_DURATION_MINUTES,
-    MAXIMUM_REPETITIONS,
+    MAXIMUM_SET_TARGET,
     MAXIMUM_REST_SECONDS,
     MAXIMUM_SUPERSET_GROUP,
     MAXIMUM_WARMUP_SETS,
@@ -92,10 +92,16 @@ class PlanSet(BaseModel):
         le=MAXIMUM_WEIGHT_KG,
         allow_inf_nan=False,
     )
-    reps: int = Field(default=1, ge=1, le=MAXIMUM_REPETITIONS)
+    # Repetitions, or seconds for a time exercise; the app checks each measure (plan_contract.py).
+    reps: int = Field(
+        default=1,
+        ge=1,
+        le=MAXIMUM_SET_TARGET,
+        description='Repetitions; seconds for an exercise with reps_unit "seconds" in the app context.',
+    )
     reps_max: Annotated[
         int,
-        Field(ge=1, le=MAXIMUM_REPETITIONS),
+        Field(ge=1, le=MAXIMUM_SET_TARGET),
     ] | SkipJsonSchema[None] = None
 
 

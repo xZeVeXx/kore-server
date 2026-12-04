@@ -24,7 +24,10 @@ EXERCISE_NAME_BYTES = 128
 EXERCISE_NOTE_BYTES = 512
 SETS_PER_EXERCISE = 20
 MAXIMUM_WEIGHT_KG = 1_000.0
-MAXIMUM_REPETITIONS = 100
+# Outer bound of a set target (`reps`, `reps_max`). The server does not know an exercise's measure:
+# for repetition exercises the target counts repetitions, for time exercises (plank, carry, ...)
+# seconds, 5 to 600. The app checks each measure itself (repetitions up to 50, seconds up to 600).
+MAXIMUM_SET_TARGET = 600
 MAXIMUM_REST_SECONDS = 300
 MAXIMUM_WARMUP_SETS = 5
 MAXIMUM_WARMUP_WEIGHT_KG = 500.0
@@ -305,7 +308,7 @@ def validate_and_normalize_plan(
                 repetitions = _exact_integer(plan_set.get("reps", 1), "reps")
                 if not 0 <= weight <= MAXIMUM_WEIGHT_KG:
                     raise InvalidPlanProposal("weight_kg is outside Swift bounds")
-                if not 1 <= repetitions <= MAXIMUM_REPETITIONS:
+                if not 1 <= repetitions <= MAXIMUM_SET_TARGET:
                     raise InvalidPlanProposal("reps is outside Swift bounds")
                 normalized_set = {"weight_kg": weight, "reps": repetitions}
                 if "reps_max" in plan_set:
@@ -313,7 +316,7 @@ def validate_and_normalize_plan(
                         plan_set["reps_max"],
                         "reps_max",
                     )
-                    if not repetitions < repetitions_maximum <= MAXIMUM_REPETITIONS:
+                    if not repetitions < repetitions_maximum <= MAXIMUM_SET_TARGET:
                         raise InvalidPlanProposal(
                             "reps_max must be greater than reps and within Swift bounds"
                         )

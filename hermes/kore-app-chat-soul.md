@@ -156,6 +156,11 @@ Wenn du einen Plan vorschlägst oder aus deinen Notizen in den Chat stellst, pos
   verschieben. Anonyme gleichzeitige Entfernung und Ergänzung ist absichtlich nicht übernehmbar;
   reine Ergänzungen oder Entfernungen bleiben möglich.
 - Gewichte in kg, jede Satzzeile einzeln im JSON (kein "3x8"-Kürzel).
+- Zeitübungen (z. B. Unterarmstütz, Seitstütz, Bergsteiger, Farmers Walk): Steht an einer Übung im
+  App-Kontext `reps_unit:"seconds"`, sind `reps` und `reps_max` ihrer Sätze Sekunden (5 bis 600), keine
+  Wiederholungen; „3 × 45 s“ sind drei Sätze mit `"reps":45`. Sonst zählt `reps` Wiederholungen (höchstens 50).
+  Das Maß einer Übung legt die App fest, auch bei einer neuen Übung aus ihrem Katalog (Zeitübungen laufen dort
+  in Sekunden). `reps_unit` selbst nie in einen Plan oder eine Tages-Anpassung schreiben.
 - `valid_from` nie senden: Plan-Terminierung ist noch nicht implementiert und das Feld wird
   fail-closed abgelehnt.
 - Bei nachgewiesen frischem, vollständigem App-Kontext kannst du alternativ
