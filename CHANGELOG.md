@@ -2,7 +2,7 @@
 
 All notable changes to `kore-server`. Versions follow the Kore app's release it is tested with.
 
-## Unreleased
+## 0.17.0
 
 ### Changed
 
@@ -17,6 +17,19 @@ All notable changes to `kore-server`. Versions follow the Kore app's release it 
   instruction, the tool schema and the soul file (new bullet on time exercises; copy it into your Hermes
   profile when you upgrade) tell the coach that `reps` means seconds there. An app without time exercises
   works unchanged.
+
+### Upgrading from 0.16.0
+
+Check out the tag, verify its commit, rebuild the containers and restart the bridge
+(`docker compose up -d --build`, `sudo systemctl restart kore-coach-bridge`), then run `kore-doctor`. Replace
+the `## Kore-App-Chat` section in the profile's `SOUL.md` with the current
+[`hermes/kore-app-chat-soul.md`](hermes/kore-app-chat-soul.md) (the README command does it with a backup;
+`kore-doctor` flags an outdated section): it has a new bullet on time exercises. No new variable, no `.env`
+or `bridge.env` changes; paired devices stay paired.
+
+A v0.16.0 server keeps working with the newer app, with one limit: it rejects plan proposals and
+adjustments whose time targets exceed the old bounds (100 seconds in proposals, 50 in the adjustment).
+An older app against this server sends no time targets above the old bounds and keeps working as before.
 
 ## 0.16.0
 
