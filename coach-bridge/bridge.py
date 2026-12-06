@@ -2541,6 +2541,8 @@ class Turn:
     status: str = "running"  # running | done | failed | cancelled
     events: list = field(default_factory=list)  # [(n, payload)], n ab 1
     reply: str = ""
+    # Gestreamter Text, der noch nicht ausgeliefert ist (siehe TurnStore.append_delta).
+    held: str = field(default="", repr=False)
     used_kore: bool = False
     session: "str | None" = None
     context: "str | None" = None
@@ -2673,10 +2675,16 @@ class TurnStore:
             turn.pgid = process.pid
 
     def append_delta(self, turn, raw_delta: str) -> None:
+        """Haelt den gestreamten Text zurueck, statt ihn sofort auszuliefern.
+
+        Hermes laesst in stream-json Textstuecke weg, die nur aus Leerraum bestehen (v0.23.5): Zeilenumbrueche vor
+        Ueberschriften und Listenpunkten fehlen dann. Vollstaendig ist nur der Text im result-Record. Ein Turn, der
+        sauber endet, liefert deshalb genau diesen Text am Stueck (`finish`); nur ein Turn ohne Ergebnis (Stopp, Frist,
+        Fehler) liefert das Zurueckgehaltene, damit der Teiltext nicht verloren geht."""
         with self._cond:
             if turn.status != "running":
                 return
-            self._emit_delta(turn, turn.redactor.feed(raw_delta))
+            turn.held += turn.redactor.feed(raw_delta)
 
     def finish(self, turn, outcome, failure_class=None) -> None:
         """Ende aus dem Worker. Ein Turn, der schon gestoppt oder abgelaufen ist, bleibt so.
@@ -2688,8 +2696,8 @@ class TurnStore:
                 self._slots.release()
             if turn.status != "running":
                 return
-            self._emit_delta(turn, turn.redactor.flush())
             if outcome is None or outcome.error_code is not None:
+                self._release_held(turn)
                 code = outcome.error_code if outcome is not None else "hermes_failed"
                 if outcome is not None:
                     turn.context, turn.reset_reason = outcome.context, outcome.reset_reason
@@ -2701,9 +2709,12 @@ class TurnStore:
                 self._end(turn, "failed", code, TURN_ERRORS[code][1],
                           failure_class=failure_class, exit_code=exit_code)
                 return
+            # Der vollstaendige Text am Stueck; das Zurueckgehaltene ist darin enthalten und entfaellt.
+            turn.held = ""
+            turn.redactor.flush()
             final = outcome.reply
             if final != turn.reply and final.startswith(turn.reply):
-                # z. B. ein result-Text ohne vorherige Deltas: die App setzt die Antwort aus Deltas zusammen.
+                # Die App setzt die Antwort aus Deltas zusammen.
                 self._emit_delta(turn, final[len(turn.reply):])
             turn.reply = final
             turn.used_kore = outcome.used_kore
@@ -2734,7 +2745,7 @@ class TurnStore:
                 return None
             if turn.status != "running":
                 return turn
-            self._emit_delta(turn, turn.redactor.flush())
+            self._release_held(turn)
             # Ein Teiltext aus einem Health-Chat zaehlt als gesundheitsbezogen (fail-closed).
             turn.used_kore = turn.scope == "health"
             process = turn.process
@@ -2764,6 +2775,7 @@ class TurnStore:
             victims = [turn for turn in self._turns.values() if affected(turn)]
             for turn in victims:
                 if turn.status == "running":
+                    turn.held = ""
                     turn.redactor.flush()
                     turn.used_kore = turn.scope == "health"
                     processes.append(turn.process)
@@ -2782,7 +2794,7 @@ class TurnStore:
         with self._cond:
             for turn in list(self._turns.values()):
                 if turn.status == "running" and now - turn.started_at > turn_deadline_s():
-                    self._emit_delta(turn, turn.redactor.flush())
+                    self._release_held(turn)
                     turn.used_kore = turn.scope == "health"
                     overdue.append(turn.process)
                     self._end(turn, "failed", "timeout", TURN_ERRORS["timeout"][1],
@@ -2812,6 +2824,11 @@ class TurnStore:
     def _append(self, turn, payload: dict) -> None:
         turn.events.append((len(turn.events) + 1, payload))
         self._cond.notify_all()
+
+    def _release_held(self, turn) -> None:
+        """Liefert den zurueckgehaltenen Teiltext eines Turns, der ohne Ergebnis endet."""
+        held, turn.held = turn.held, ""
+        self._emit_delta(turn, held + turn.redactor.flush())
 
     def _emit_delta(self, turn, text: str) -> None:
         if text:

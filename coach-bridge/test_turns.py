@@ -573,7 +573,7 @@ class TurnEndpointTests(unittest.TestCase):
 
     # ---- SSE ---------------------------------------------------------------------------------
 
-    def test_sse_streams_numbered_text_deltas_then_done_and_closes(self):
+    def test_sse_delivers_the_result_text_in_one_piece_then_done_and_closes(self):
         self.use_hermes(FakeHermes(
             before=[line for line in fixture_text("synthetic-stream-tool-use.jsonl").splitlines()],
             block=False,
@@ -588,8 +588,8 @@ class TurnEndpointTests(unittest.TestCase):
         self.assertEqual(response.getheader("Content-Type"), "text/event-stream; charset=utf-8")
         self.assertEqual(response.getheader("Cache-Control"), "no-cache")
         events = self.sse_events(body)
-        self.assertEqual([n for n, _ in events], [1, 2, 3])
-        self.assertEqual([e for _, e in events[:2]], [{"delta": "Plan "}, {"delta": "vorgeschlagen."}])
+        self.assertEqual([n for n, _ in events], [1, 2])
+        self.assertEqual(events[0][1], {"delta": "Plan vorgeschlagen."})
         done = events[-1][1]
         self.assertEqual(done["done"], True)
         self.assertIs(done["used_kore"], False)
@@ -611,12 +611,43 @@ class TurnEndpointTests(unittest.TestCase):
         _, started = self.start()
         self.wait_finished(started["turn_id"])
 
-        _, body = self.sse(started["turn_id"], last_event_id=2)
+        _, body = self.sse(started["turn_id"], last_event_id=1)
 
         events = self.sse_events(body)
-        self.assertEqual([n for n, _ in events], [3, 4])
-        self.assertEqual(events[0][1], {"delta": "C"})
-        self.assertTrue(events[1][1]["done"])
+        self.assertEqual([n for n, _ in events], [2])
+        self.assertTrue(events[0][1]["done"])
+
+    def test_line_breaks_missing_from_the_stream_come_from_the_result_text(self):
+        # Hermes v0.23.5 laesst Textstuecke weg, die nur aus Leerraum bestehen; vollstaendig ist nur der result-Text.
+        full = "Hier das Bild:\n\n## Status\n\n- **A** eins\n- **B** zwei\n\nSchluss."
+        self.use_hermes(FakeHermes(
+            before=records(text("Hier das Bild:"), text("## Status"), text("- **A** eins\n-"), text(" **B** zwei"),
+                           text("Schluss."), result_record(full, SESSION_ID)),
+            block=False,
+        ))
+        _, started = self.start()
+        self.wait_finished(started["turn_id"])
+
+        _, body = self.sse(started["turn_id"])
+
+        events = self.sse_events(body)
+        self.assertEqual([e for _, e in events[:-1]], [{"delta": full}])
+        self.assertTrue(events[-1][1]["done"])
+
+    def test_a_stopped_turn_still_delivers_the_text_streamed_so_far(self):
+        fake = self.use_hermes(FakeHermes(before=records(text("Hallo"), text(" Welt"))))
+        _, started = self.start()
+        fake.started.wait(2)
+        deadline = time.monotonic() + 2
+        while self.store.get(started["turn_id"]).held != "Hallo Welt" and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+        self.json_request("POST", f"/coach/turns/{started['turn_id']}/cancel")
+        _, body = self.sse(started["turn_id"])
+
+        events = self.sse_events(body)
+        self.assertEqual(events[0][1], {"delta": "Hallo Welt"})
+        self.assertEqual(events[-1][1]["code"], "cancelled")
 
     def test_invalid_last_event_id_is_400(self):
         self.use_hermes(FakeHermes(block=False))
@@ -638,7 +669,7 @@ class TurnEndpointTests(unittest.TestCase):
 
         self.assertIn(": keepalive\n\n", body)
         events = self.sse_events(body)
-        self.assertEqual([e for _, e in events[:2]], [{"delta": "Hallo"}, {"delta": " Welt"}])
+        self.assertEqual([e for _, e in events[:-1]], [{"delta": "Hallo Welt"}])
         self.assertTrue(events[-1][1]["done"])
 
     def test_app_disconnect_does_not_touch_the_worker(self):
@@ -650,10 +681,11 @@ class TurnEndpointTests(unittest.TestCase):
         turn_id = started["turn_id"]
         fake.started.wait(2)
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
-        connection.request("GET", f"/coach/turns/{turn_id}/events",
-                           headers={"Authorization": f"Bearer {TEST_TOKEN}"})
-        response = connection.getresponse()
-        self.assertEqual(response.readline(), b"id: 1\n")
+        with patch.object(bridge, "KEEPALIVE_S", 0.05):
+            connection.request("GET", f"/coach/turns/{turn_id}/events",
+                               headers={"Authorization": f"Bearer {TEST_TOKEN}"})
+            response = connection.getresponse()
+            self.assertEqual(response.readline(), b": keepalive\n")
         connection.close()
 
         fake.release.set()
