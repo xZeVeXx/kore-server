@@ -2,6 +2,22 @@
 
 All notable changes to `kore-server`. Versions follow the Kore app's release it is tested with.
 
+## 0.17.1
+
+### Fixed
+
+- **Coach answers keep their line breaks.** Hermes leaves whitespace-only text deltas out of its
+  stream, so headings, list items and paragraphs could arrive glued together in the app. The bridge now
+  holds the stream back and delivers the complete answer from Hermes' final result as one piece. The
+  app shows its "writing" state until the answer is there; the total time is unchanged. If a turn is
+  stopped, times out or fails, the text streamed so far is still delivered.
+
+### Upgrading from 0.17.0
+
+Check out the tag and restart the bridge (`sudo systemctl restart kore-coach-bridge`), then run
+`kore-doctor`. Only the bridge changed: no container rebuild, no new variable, no change to the soul
+file; paired devices stay paired. No app update is needed.
+
 ## 0.17.0
 
 ### Changed
