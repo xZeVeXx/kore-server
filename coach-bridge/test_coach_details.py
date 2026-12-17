@@ -11,7 +11,8 @@ class CoachDetailsTests(unittest.TestCase):
         flags.start()
         self.addCleanup(flags.stop)
         self.samples = {
-            "goals": dict(targetSteps=8000, targetStandHours=10, targetKcal=400,
+            "goals": dict(today="2026-01-03", asOf="2026-01-03T02:03:04Z",
+                          targetSteps=8000, targetStandHours=10, targetKcal=400,
                           configuredWeeklyMinutes=150, intakeKcal=1220.5),
             "week": dict(today="2026-01-03", minutes=90, goal=120, remainingMinutes=30,
                          weekPaused=False, pauseIsActive=False),
@@ -67,6 +68,12 @@ class CoachDetailsTests(unittest.TestCase):
                 data.update(key=key, unit=unit, source=source)
                 self.assertIsNone(bridge.chat_contract_error(body))
             data["source"] = "unknown"
+            self.assertIsNotNone(bridge.chat_contract_error(body))
+
+    def test_goals_require_local_day_and_as_of(self):
+        for field in ("today", "asOf"):
+            body = self.request("goals")
+            del body["coach_details_v1"]["data"][field]
             self.assertIsNotNone(bridge.chat_contract_error(body))
 
     def test_strict_topics(self):

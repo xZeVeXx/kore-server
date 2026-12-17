@@ -44,9 +44,12 @@ def _instant(value):
 
 
 def _goals(data):
-    _fields(data, "targetSteps targetStandHours targetKcal configuredWeeklyMinutes",
+    _fields(data, "today asOf targetSteps targetStandHours targetKcal configuredWeeklyMinutes",
             "steps standHours burnedSoFarKcal estimatedDailyBurnKcal intakeKcal")
-    for key, value in data.items():
+    _require(date.fromisoformat(data["today"]).isoformat() == data["today"])
+    _instant(data["asOf"])
+    for key in data.keys() - {"today", "asOf"}:
+        value = data[key]
         if key == "intakeKcal":
             _number(value)
             _require(value > 0)
