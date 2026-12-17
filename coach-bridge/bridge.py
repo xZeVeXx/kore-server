@@ -438,14 +438,21 @@ def redact_plan_origin_ticket(text: str, origin_ticket=None) -> str:
     return text.replace(origin_ticket, "[REDACTED]")
 
 
+def isolated_enabled():
+    # Operator attestation after checking profile preloads and external memory.
+    return os.environ.get("KORE_COACH_ISOLATED_V1") == "1"
+
+
 def capabilities_payload() -> dict:
     """Machine-readable contract so clients never infer a privacy boundary from deployment age."""
     capabilities = list(BRIDGE_CAPABILITIES)
-    if os.environ.get("KORE_PLAN_SWAP_V1") == "1":
+    if isolated_enabled():
+        capabilities.append("coach_isolated_v1")
+    if isolated_enabled() and os.environ.get("KORE_PLAN_SWAP_V1") == "1":
         capabilities.append("plan_swap_v1")
     if plan_origin_configured():
         capabilities.append("plan_origin_v1")
-        if os.environ.get("KORE_PLAN_ORIGIN_V2") == "1":
+        if isolated_enabled() and os.environ.get("KORE_PLAN_ORIGIN_V2") == "1":
             capabilities.append("plan_origin_v2")
     if PROMPT_TRANSPORT == "stdin":
         capabilities.append("stdin_prompt_transport_v1")
@@ -1295,8 +1302,13 @@ def consent_contract_error(data, require_health: bool = False):
     allowed = data["health_context_allowed"]
     if require_health and not allowed:
         return 403, {"error": "Health-Kontext ist nicht freigegeben"}
+    if "coach_isolated_v1" in data and (
+            data["coach_isolated_v1"] is not True or not isolated_enabled()
+            or data.get(HEALTH_WEB_FIELD) is True or "plan_origin_v2" in data
+            or require_health or not valid_conversation_id(data.get("client_message_id"))):
+        return 400, {"error": "coach_isolated_v1"}
     if "plan_origin_v2" in data and (
-            require_health or data["plan_origin_v2"] is not True
+            not isolated_enabled() or require_health or data["plan_origin_v2"] is not True
             or os.environ.get("KORE_PLAN_ORIGIN_V2") != "1" or not plan_origin_configured()
             or not allowed or data.get(HEALTH_WEB_FIELD) is True
             or not valid_conversation_id(data.get("client_message_id"))):
@@ -1410,7 +1422,7 @@ def chat_contract_error(data):
     if not valid_conversation_id(data.get("conversation_id")):
         return 400, {"error": "conversation_id ist keine kanonische kleingeschriebene UUID"}
     if "plan_swap_v1" in data and (
-            os.environ.get("KORE_PLAN_SWAP_V1") != "1" or "plan_origin_v2" in data
+            not isolated_enabled() or os.environ.get("KORE_PLAN_SWAP_V1") != "1" or "plan_origin_v2" in data
             or not data["health_context_allowed"] or health_web_requested(data)
             or not valid_conversation_id(data.get("client_message_id"))
             or not valid_swap_target(data["plan_swap_v1"], data.get("context"))):
@@ -2430,7 +2442,7 @@ def _run_hermes_attempt(args, prompt_bytes, on_delta, on_process):
 
 def run_turn(message: str, *, scope: str, conversation_id, session_ref, context,
              origin_ticket, on_delta=None, max_turns: str = "6",
-             on_process=None, health_web: bool = False) -> TurnOutcome:
+             on_process=None, health_web: bool = False, isolated: bool = False) -> TurnOutcome:
     """Ein Coach-Turn ueber stream-json, fuer den synchronen Pfad und fuer Worker.
 
     - `origin_ticket` erzeugt der Aufrufer (`origin_ticket_for`); nur mit Ticket kommt `kore` in -t.
@@ -2467,8 +2479,9 @@ def run_turn(message: str, *, scope: str, conversation_id, session_ref, context,
     # Prozessliste noch die Platte.
     prompt_bytes = prompt.encode("utf-8")
     toolsets = toolsets_for(scope, origin_ticket is not None, health_web=health_web)
-    if scoped_context and "plan_swap_v1" in scoped_context:
-        toolsets = ("skills",)
+    isolated = isolated or bool(scoped_context and "plan_swap_v1" in scoped_context)
+    if isolated:
+        toolsets = ("kore",) if origin_ticket is not None else ("skills",)
         session_ref = None
 
     if session_ref is None:
@@ -2521,7 +2534,7 @@ def run_turn(message: str, *, scope: str, conversation_id, session_ref, context,
         # Auch die Tages-Anpassung (ohne Chat-ID) legt eine Hermes-Session an: ins Sitzungsbuch damit.
         SESSION_LEDGER.touch(stream.session_id, scope)
     session = None
-    if conversation_id is not None and stream.session_id is not None:
+    if not isolated and conversation_id is not None and stream.session_id is not None:
         try:
             session = sign_session(scope, conversation_id, stream.session_id)
         except ValueError:
@@ -2634,6 +2647,7 @@ class Turn:
     conversation_id: str
     client_message_id: str
     scope: str
+    request_digest: bytes = field(default=b"", repr=False)
     status: str = "running"  # running | done | failed | cancelled
     events: list = field(default_factory=list)  # [(n, payload)], n ab 1
     reply: str = ""
@@ -2681,13 +2695,16 @@ class TurnStore:
 
     # -- Anlegen und Nachschlagen --
 
-    def create(self, conversation_id, client_message_id, scope, origin_ticket=None):
+    def create(self, conversation_id, client_message_id, scope, origin_ticket=None, request_digest=b""):
         """(turn, is_new). Wiederholung derselben Nachricht → derselbe Turn, kein zweiter Lauf.
         Wirft TurnInProgress (anderer Turn laeuft im Chat) bzw. TurnsBusy (Laufgrenze)."""
         with self._cond:
             existing = self._index.get((conversation_id, client_message_id))
             if existing is not None:
-                return self._turns[existing], False
+                previous = self._turns[existing]
+                if previous.scope != scope or previous.request_digest != request_digest:
+                    raise ValueError("conflicting request")
+                return previous, False
             running = self._running_for(conversation_id)
             if running is not None:
                 raise TurnInProgress(running)
@@ -2704,6 +2721,7 @@ class TurnStore:
                 conversation_id=conversation_id,
                 client_message_id=client_message_id,
                 scope=scope,
+                request_digest=request_digest,
                 started_at=self._clock(),
                 redactor=TicketRedactor(origin_ticket),
                 holds_slot=True,
@@ -2965,7 +2983,7 @@ def validate_turn_prompt(message: str, scope: str, context, origin_ticket,
 
 
 def _turn_worker(store: TurnStore, turn: Turn, *, message, context, session_ref, origin_ticket,
-                 health_web=False):
+                 health_web=False, isolated=False):
     """Ein Worker pro Turn. Die App-Verbindung spielt hier keine Rolle; beendet wird Hermes nur
     durch Stopp, Zeitlimit, Ausgabelimit oder den Aufraeum-Thread."""
     try:
@@ -2977,6 +2995,7 @@ def _turn_worker(store: TurnStore, turn: Turn, *, message, context, session_ref,
             context=context,
             origin_ticket=origin_ticket,
             health_web=health_web,
+            isolated=isolated,
             on_delta=lambda delta: store.append_delta(turn, delta),
             on_process=lambda process: store.attach_process(turn, process),
         )
@@ -3791,9 +3810,12 @@ class Handler(BaseHTTPRequestHandler):
         conversation_id = data["conversation_id"]
         message = data["message"].strip()
         context = data.get("context")
+        isolated = any(key in data for key in ("plan_swap_v1", "plan_origin_v2", "coach_isolated_v1"))
         if "plan_swap_v1" in data:
             swap = dict(data["plan_swap_v1"], client_message_id=client_message_id)
             context = dict(context, plan_swap_v1=swap)
+            origin_ticket = None
+        elif data.get("coach_isolated_v1") is True:
             origin_ticket = None
         elif data.get("plan_origin_v2") is True:
             origin_ticket = create_plan_origin_ticket(conversation_id, client_message_id=client_message_id)
@@ -3813,8 +3835,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             turn, is_new = TURNS.create(
-                conversation_id, client_message_id, scope, origin_ticket=origin_ticket
+                conversation_id, client_message_id, scope, origin_ticket=origin_ticket,
+                request_digest=hashlib.sha256(json.dumps(data, sort_keys=True).encode()).digest()
+                if isolated else b"",
             )
+        except ValueError:
+            self._send(409, {"error": "conflicting_request"})
+            return
         except TurnInProgress as error:
             self._send_turn_error("turn_in_progress", turn_id=error.turn.turn_id)
             return
@@ -3827,7 +3854,8 @@ class Handler(BaseHTTPRequestHandler):
                 turn,
                 message=message,
                 context=context,
-                session_ref=None if "plan_swap_v1" in data else data.get("session"),
+                isolated=isolated,
+                session_ref=None if isolated else data.get("session"),
                 origin_ticket=origin_ticket,
                 health_web=health_web_requested(data),
             )

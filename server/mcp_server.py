@@ -164,11 +164,12 @@ _required_secret("KORE_PLAN_ORIGIN_SECRET")
 ORIGIN_SECRET = secret_from_env()
 ORIGIN_POLICY = policy_from_env()
 
+PLAN_ONLY = os.environ.get("KORE_PLAN_ORIGIN_V2") == "1"
 token_verifier = ConstantTimeTokenVerifier(
     MCP_TOKEN,
     client_id=MCP_CLIENT_ID,
-    scopes=["read:health", "write:plan"],
-    required_scopes=["read:health"],
+    scopes=["write:plan"] if PLAN_ONLY else ["read:health", "write:plan"],
+    required_scopes=["write:plan"] if PLAN_ONLY else ["read:health"],
 )
 mcp = FastMCP("Kore", auth=token_verifier)
 ALLOWED_ORIGINS = allowed_origins_from_env()
@@ -197,7 +198,13 @@ def _snapshot_freshness(snapshot: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-@mcp.tool
+# The legacy bearer carries no per-turn read permissions. A v2 process
+# therefore never registers snapshot tools, including the combined briefing.
+def snapshot_tool(function):
+    return function if PLAN_ONLY else mcp.tool(function)
+
+
+@snapshot_tool
 def get_recovery_today() -> dict[str, Any]:
     """Heutige Readiness/HRV(Schlaf)/Ruhepuls/Schlaf-Zusammenfassung aus dem letzten App-Snapshot.
 
@@ -207,21 +214,21 @@ def get_recovery_today() -> dict[str, Any]:
     }
 
 
-@mcp.tool
+@snapshot_tool
 def get_hrv_trend(days: int = 30) -> dict[str, list[dict[str, Any]]]:
     """HRV-Verlauf (SDNN, ms) der letzten Tage."""
     points = store.get_snapshot().get("hrv_trend") or []
     return {"values": points[-days:]}
 
 
-@mcp.tool
+@snapshot_tool
 def get_sleep_summary(days: int = 7) -> dict[str, list[dict[str, Any]]]:
     """Schlaf der letzten Nächte (Dauer, Tief, REM, Effizienz)."""
     nights = store.get_snapshot().get("sleep") or []
     return {"nights": nights[-days:]}
 
 
-@mcp.tool
+@snapshot_tool
 def get_recent_workouts(limit: int = 10) -> dict[str, list[dict[str, Any]]]:
     """Zuletzt aufgezeichnete/geloggte Workouts."""
     workouts = store.get_snapshot().get("workouts") or []
@@ -239,7 +246,7 @@ def _recent_days(snapshot: dict[str, Any], key: str, days: int) -> list[dict[str
     return entries[-days:]
 
 
-@mcp.tool
+@snapshot_tool
 def get_activity_body_trend(days: int = 30) -> dict[str, list[dict[str, Any]]]:
     """Schritte (count, Tagessumme) und Körper (weight_kg in kg, body_fat_pct in %, letzter Wert
     des Tages) aus Apple Health: die letzten `days` Tage mit Werten (1–30), neueste zuletzt."""
@@ -250,7 +257,7 @@ def get_activity_body_trend(days: int = 30) -> dict[str, list[dict[str, Any]]]:
     }
 
 
-@mcp.tool
+@snapshot_tool
 def get_nutrition_trend(days: int = 30) -> dict[str, list[dict[str, Any]]]:
     """Ernährung je Tag: Energie (kcal), Eiweiß (protein_g), Kohlenhydrate (carbs_g) und Fett
     (fat_g) in g. Tagessummen aus Apple Health — unvollständig, wenn nicht alles erfasst wird.
@@ -258,7 +265,7 @@ def get_nutrition_trend(days: int = 30) -> dict[str, list[dict[str, Any]]]:
     return {"nutrition": _recent_days(store.get_snapshot(), "nutrition", days)}
 
 
-@mcp.tool
+@snapshot_tool
 def get_active_plan() -> dict[str, Any]:
     """Name des aktuell aktiven Trainingsplans (falls vorhanden)."""
     snapshot = store.get_snapshot()
@@ -268,7 +275,7 @@ def get_active_plan() -> dict[str, Any]:
     }
 
 
-@mcp.tool
+@snapshot_tool
 def get_training_plans() -> dict[str, Any]:
     """Alle Trainingspläne des Nutzers in voller Struktur (Name, aktiv, Sessions, Übungen, Sätze).
     Nur read-only Orientierung: Dieser Snapshot darf selbst mit Zeitstempeln niemals Grundlage
@@ -281,7 +288,7 @@ def get_training_plans() -> dict[str, Any]:
     }
 
 
-@mcp.tool
+@snapshot_tool
 def get_coach_briefing() -> dict[str, Any]:
     """Das komplette Tagesbild in EINEM Call: Recovery heute, HRV-Trend (7 Tage), Schlaf (7 Nächte),
     letzte Workouts, Profil und alle Trainingspläne; dazu Schritte/Gewicht (activity_body_7d) und
@@ -320,8 +327,8 @@ def propose_training_plan(
         secret=ORIGIN_SECRET,
         policy=ORIGIN_POLICY,
     )
-    if origin.version == 2 and os.environ.get("KORE_PLAN_ORIGIN_V2") != "1":
-        raise ValueError("plan_origin_v2 disabled")
+    if origin.version == 2 and not PLAN_ONLY:
+        raise ValueError("origin version unavailable")
     plan_id = store.add_plan(plan.model_dump(exclude_none=True), origin)
     return {"plan_id": plan_id, "status": "pending"}
 

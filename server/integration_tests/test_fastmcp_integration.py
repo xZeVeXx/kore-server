@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import logging
 import json
 from unittest.mock import patch
@@ -106,16 +107,20 @@ class FastMCPIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 issued_at=now, expires_at=now + 180)
             return {"plan": plan, "origin_ticket": ticket}
 
+        with patch.dict(os.environ, KORE_PLAN_ORIGIN_V2="1"):
+            spec = importlib.util.spec_from_file_location("proposal_mcp", SERVER_ROOT / "mcp_server.py")
+            isolated = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(isolated)
+        async with Client(isolated.mcp) as client:
+            self.assertEqual([tool.name for tool in await client.list_tools()], ["propose_training_plan"])
+            for mid in (b, a):
+                await client.call_tool("propose_training_plan", args(mid))
+            replay = await client.call_tool("propose_training_plan", args(a), raise_on_error=False)
+            self.assertTrue(replay.is_error)
         async with Client(self.mcp_server.mcp) as client:
-            with patch.dict(os.environ, KORE_PLAN_ORIGIN_V2="1"):
-                for mid in (b, a):
-                    await client.call_tool("propose_training_plan", args(mid))
-                replay = await client.call_tool("propose_training_plan", args(a), raise_on_error=False)
-                self.assertTrue(replay.is_error)
-            with patch.dict(os.environ, KORE_PLAN_ORIGIN_V2="0"):
-                disabled = await client.call_tool("propose_training_plan", args(str(uuid.uuid4())),
-                                                  raise_on_error=False)
-                self.assertTrue(disabled.is_error)
+            disabled = await client.call_tool("propose_training_plan", args(str(uuid.uuid4())),
+                                              raise_on_error=False)
+            self.assertTrue(disabled.is_error)
         pending = self.store.pending_plans("private-mcp", version=2)
         self.assertEqual([p["origin"]["client_message_id"] for p in pending], [b, a])
         self.assertTrue(all(p["origin"]["version"] == 1 for p in self.store.pending_plans("private-mcp")))

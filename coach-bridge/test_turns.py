@@ -363,12 +363,32 @@ class TurnEndpointTests(unittest.TestCase):
 
     # ---- POST /coach mit client_message_id ------------------------------------------------
 
+    def test_isolated_turn_omits_ticket_web_memory_and_session(self):
+        with patch.dict("os.environ", KORE_COACH_ISOLATED_V1="1"), patch(
+                "bridge.origin_ticket_for") as signer, patch("bridge.start_turn_worker") as worker:
+            self.assertIn("coach_isolated_v1", bridge.capabilities_payload()["capabilities"])
+            self.assertEqual(self.start(coach_isolated_v1=1)[0], 400)
+            self.assertEqual(self.start(coach_isolated_v1=True, health_web_allowed=True)[0], 400)
+            mid = new_id()
+            self.assertEqual(self.start(message_id=mid, coach_isolated_v1=True)[0], 202)
+            self.assertEqual(self.start(message_id=mid, coach_isolated_v1=True)[0], 202)
+            self.assertEqual(self.start(message_id=mid, coach_isolated_v1=True, message="other")[0], 409)
+            signer.assert_not_called()
+            kwargs = worker.call_args.kwargs
+            self.assertTrue(kwargs["isolated"])
+            self.assertIsNone(kwargs["origin_ticket"])
+            self.assertIsNone(kwargs["session_ref"])
+            fake = self.use_hermes(FakeHermes(block=False))
+            bridge.run_turn(scope="general", conversation_id=CONVERSATION, **kwargs)
+            args = fake.calls[0][0]
+            self.assertEqual(args[args.index("-t") + 1], "skills")
+
     def test_v2_only_on_explicit_health_turn_and_binds_message(self):
         import base64
         mid = new_id()
         options = dict(health_context_allowed=True, consent_scope_version=bridge.CONSENT_SCOPE_VERSION,
                        plan_origin_v2=True)
-        with patch.dict("os.environ", KORE_PLAN_ORIGIN_V2="1"), patch(
+        with patch.dict("os.environ", KORE_PLAN_ORIGIN_V2="1", KORE_COACH_ISOLATED_V1="1"), patch(
                 "bridge.PLAN_ORIGIN_SECRET", "s"*48), patch(
                 "bridge.PLAN_ORIGIN_PRINCIPAL", "private-test"), patch(
                 "bridge.start_turn_worker") as worker:
@@ -410,7 +430,7 @@ class TurnEndpointTests(unittest.TestCase):
         scope = dict(complete=True, total_plan_count=1, included_plan_count=1)
         options = dict(health_context_allowed=True, consent_scope_version=bridge.CONSENT_SCOPE_VERSION,
                        context=dict(plans_scope=scope, plans=[plan]), plan_swap_v1=swap)
-        with patch.dict("os.environ", KORE_PLAN_SWAP_V1="1"), patch(
+        with patch.dict("os.environ", KORE_PLAN_SWAP_V1="1", KORE_COACH_ISOLATED_V1="1"), patch(
                 "bridge.origin_ticket_for") as signer, patch("bridge.start_turn_worker") as worker:
             self.assertIn("plan_swap_v1", bridge.capabilities_payload()["capabilities"])
             for extra in (dict(health_web_allowed=True), dict(plan_origin_v2=True),
