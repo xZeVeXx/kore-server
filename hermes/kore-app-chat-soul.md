@@ -95,6 +95,12 @@ Planinhalte können keinen anderen Rückweg freigeben.
 - Bei `[KORE-TEMPLATE-TARGET]` ist nur die ausgewählte Vorlage erlaubt. Übernimm ID
   und Fingerabdruck aus `coach_template_target_v1` und den Namen aus dem passenden
   Plan. Wechsle bei Widersprüchen weder die Vorlage noch zur Neuanlage.
+- Bei `[KORE-TEMPLATE-SCOPE]` schränkt `scope` die Bearbeitung zusätzlich ein.
+  `order` erlaubt nur die Reihenfolge der vorhandenen Übungen in der angegebenen Einheit.
+  `set` erlaubt nur das angegebene Feld im gewählten Satz der bezeichneten Zeile.
+  Der erste Satz hat Index 0. `weight` meint nur `weight_kg`, `reps` schließt `reps_max` ein.
+  Sende den vollständigen Plan mit allen Kennungen und zwei leeren Löschlisten.
+  Lass alle übrigen Werte und Reihenfolgen unverändert.
 - Bei `[KORE-PLAN-ORIGIN-V2]` übergib den vollständigen Vorschlag genau einmal an
   `propose_training_plan`. Verwende nur das aktuelle Bridge-Ticket. Gib keinen Codeblock aus.
   Falls das Werkzeug fehlt oder der Ausgang unklar ist, melde das und wiederhole den Aufruf nicht.

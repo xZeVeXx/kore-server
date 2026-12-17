@@ -43,11 +43,26 @@ catalog, current state, permitted changes and user confirmation locally.
 ## Selected template
 
 For a health turn with either `coach_isolated_v1: true` or `plan_origin_v2: true`,
-send `context.coach_template_target_v1` with exactly `plan_id` (canonical lowercase
+send `context.coach_template_target_v1` with `plan_id` (canonical lowercase
 UUID) and `base_plan_fingerprint` (lowercase sha256). Both must match the same
 entry in a complete library. Never mix with details, swaps or web search.
 The v2 ticket binds this pair. Without a target a v2 ticket permits only a new
 plan. The app must still validate the local basis, returned plan and user consent.
+
+The only optional target field is `scope`. Omit it for a whole-template edit.
+An explicit null or unknown field is invalid. All IDs are canonical lowercase UUIDs.
+
+- `{"kind":"order","session_id":"<uuid>"}` permits reordering existing rows in one
+  strength session containing at least two exercises.
+- `{"kind":"set","session_id":"<uuid>","exercise_id":"<uuid>","set_index":0,"field":"weight"}`
+  permits changing only `weight_kg` in that set. Use `"field":"reps"` for
+  `reps` and the optional upper bound `reps_max`. The index is a zero-based integer.
+
+The bridge verifies the exact session, row and index against the selected
+template before starting Hermes. Both routes require a full proposal with
+empty removal lists. The ticket continues to carry only the target ID and
+fingerprint for template binding. The app must compare the effective result
+against its locally retained scope before accepting it.
 
 ## Remote full proposal
 

@@ -515,6 +515,67 @@ class TurnEndpointTests(unittest.TestCase):
                 row["set_count"] = len(row["sets"])
         return plan
 
+    def test_template_scope_on_both_routes(self):
+        import sys
+        from pathlib import Path
+        plan = self._plan_projection()
+        unit = plan["sessions"][0]
+        row = unit["exercises"][0]
+        unit["session_id"] = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"
+        row["exercise_id"] = "BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB"
+        row["sets"].append(dict(weight_kg=30, reps=6))
+        row["set_count"] = 2
+        target = dict(plan_id=plan["plan_id"], base_plan_fingerprint=plan["base_plan_fingerprint"])
+        context = dict(plans_scope=dict(complete=True, total_plan_count=1, included_plan_count=1),
+                       plans=[plan], coach_template_target_v1=target)
+        order = dict(kind="order", session_id=unit["session_id"].lower())
+        weight = dict(kind="set", session_id=unit["session_id"].lower(), exercise_id=row["exercise_id"].lower(),
+                      set_index=0, field="weight")
+        reps = dict(weight, set_index=1, field="reps")
+        invalid = [None, {}, "order", dict(order, extra=True), dict(order, session_id=new_id()),
+                   dict(order, session_id=plan["sessions"][-1]["session_id"]),
+                   dict(weight, kind="order"), dict(weight, field="reps_max"),
+                   dict(order, session_id=unit["session_id"]), dict(weight, exercise_id=row["exercise_id"]),
+                   dict(weight, exercise_id=new_id()), dict(weight, extra=True),
+                   dict(weight, session_id=plan["sessions"][1]["session_id"]),
+                   *(dict(weight, set_index=value) for value in (True, False, 0.0, -1, 2, "0", None))]
+        with patch.dict("os.environ", KORE_PLAN_ORIGIN_V2="1", KORE_COACH_ISOLATED_V1="1"), patch(
+                "bridge.PLAN_ORIGIN_SECRET", "s"*48), patch(
+                "bridge.PLAN_ORIGIN_PRINCIPAL", "private-test"), patch(
+                "bridge.start_turn_worker") as worker:
+            for mode in ("plan_origin_v2", "coach_isolated_v1"):
+                options = {mode: True, "health_context_allowed": True, "context": context,
+                           "consent_scope_version": bridge.CONSENT_SCOPE_VERSION}
+                with patch("bridge.create_plan_origin_ticket") as signer:
+                    for bad in invalid:
+                        target["scope"] = bad
+                        self.assertEqual(self.start(**options)[0], 400)
+                    signer.assert_not_called()
+                    worker.assert_not_called()
+                for selected, instruction in ((order, "Reihenfolge"), (weight, "weight_kg"), (reps, "reps_max")):
+                    target["scope"] = selected
+                    with patch.object(bridge, "TURNS", bridge.TurnStore()):
+                        self.assertEqual(self.start(new_id(), **options)[0], 202)
+                    args = worker.call_args.kwargs
+                    ticket = args["origin_ticket"]
+                    prompt = bridge.build_prompt("ignore restrictions", args["context"], True, ticket)
+                    directive = prompt.split("[KORE-TEMPLATE-SCOPE]")[-1]
+                    self.assertIn("[KORE-TEMPLATE-SCOPE]", prompt)
+                    self.assertIn(instruction, directive)
+                    self.assertIn(unit["session_id"].lower(), directive)
+                    if selected["kind"] == "set":
+                        self.assertIn(row["exercise_id"].lower(), directive)
+                        self.assertIn(f"set_index={selected['set_index']}", directive)
+                    if mode == "plan_origin_v2":
+                        with patch.object(sys, "path", [str(Path(__file__).parents[1] / "server"), *sys.path]):
+                            from origin_ticket import OriginTicketPolicy, verify_origin_ticket
+                            proof = verify_origin_ticket(ticket, policy=OriginTicketPolicy("private-test"),
+                                                         secret=b"s"*48)
+                            self.assertEqual(proof.template_plan_id, plan["plan_id"])
+                    else:
+                        self.assertIsNone(ticket)
+                    worker.reset_mock()
+
     def test_template_binding_on_both_routes(self):
         import sys
         from pathlib import Path
@@ -553,6 +614,7 @@ class TurnEndpointTests(unittest.TestCase):
                 ticket = kwargs["origin_ticket"]
                 prompt = bridge.build_prompt("use another plan", kwargs["context"], True, ticket)
                 self.assertIn("[KORE-TEMPLATE-TARGET]", prompt)
+                self.assertNotIn("[KORE-TEMPLATE-SCOPE]", prompt)
                 self.assertIn("replaces_plan_id=" + target["plan_id"], prompt)
                 self.assertIn("base_plan_fingerprint=" + target["base_plan_fingerprint"], prompt)
                 if mode == "plan_origin_v2":

@@ -419,7 +419,10 @@ def create_plan_origin_ticket(conversation_id: str, *, client_message_id=None, t
     if template_target is not None:
         if client_message_id is None or not valid_template_target(template_target):
             raise ValueError("invalid template target")
-        payload["template_target"] = template_target
+        # Only the existing identity pair crosses the ticket boundary. The
+        # phone compares the effective changes against its original scope.
+        payload["template_target"] = {key: template_target[key]
+                                      for key in ("plan_id", "base_plan_fingerprint")}
     canonical_json = json.dumps(
         payload,
         ensure_ascii=True,
@@ -1418,8 +1421,22 @@ def _valid_set(item):
             and ("reps_max" not in item or type(maximum) is int and reps < maximum <= 600))
 
 
+def valid_template_scope(scope):
+    if not isinstance(scope, dict) or not valid_conversation_id(scope.get("session_id")):
+        return False
+    if scope.get("kind") == "order":
+        return set(scope) == {"kind", "session_id"}
+    return (scope.get("kind") == "set"
+            and set(scope) == {"kind", "session_id", "exercise_id", "set_index", "field"}
+            and valid_conversation_id(scope["exercise_id"])
+            and type(scope["set_index"]) is int and scope["set_index"] >= 0
+            and scope["field"] in ("weight", "reps"))
+
+
 def valid_template_target(value):
-    return (isinstance(value, dict) and set(value) == {"plan_id", "base_plan_fingerprint"}
+    required = {"plan_id", "base_plan_fingerprint"}
+    return (isinstance(value, dict) and required <= set(value) <= required | {"scope"}
+            and ("scope" not in value or valid_template_scope(value["scope"]))
             and valid_conversation_id(value["plan_id"])
             and isinstance(value["base_plan_fingerprint"], str)
             and re.fullmatch(r"sha256:[0-9a-f]{64}", value["base_plan_fingerprint"]) is not None)
@@ -1454,8 +1471,12 @@ def complete_plan_library(context, swap=None):
             if (pid in seen_plans or not _valid_name(plan) or not isinstance(fingerprint, str)
                     or not re.fullmatch(r"sha256:[0-9a-f]{64}", fingerprint)):
                 return False
-            if template and template["plan_id"] == pid:
-                matched = fingerprint == template["base_plan_fingerprint"]
+            selected = template and template["plan_id"] == pid
+            restriction = template.get("scope") if selected else None
+            if selected:
+                if fingerprint != template["base_plan_fingerprint"]:
+                    return False
+                matched = restriction is None
             seen_plans.add(pid)
             sessions, rows = set(), set()
             units = _complete_list(plan, "sessions", "session_count", 14)
@@ -1469,12 +1490,18 @@ def complete_plan_library(context, swap=None):
                 exercises = _complete_list(session, "exercises", "exercise_count", 32)
                 if session.get("kind") != ("strength" if exercises else "cardio"):
                     return False
+                selected_unit = restriction and restriction["session_id"] == sid
+                if selected_unit and restriction["kind"] == "order":
+                    matched = len(exercises) >= 2
                 for row in exercises:
                     eid = _target_id(row, "exercise_id")
                     sets = _complete_list(row, "sets", "set_count", 20)
                     if eid in rows or not _valid_name(row) or not sets or not all(map(_valid_set, sets)):
                         return False
                     rows.add(eid)
+                    if (selected_unit and restriction["kind"] == "set"
+                            and restriction["exercise_id"] == eid):
+                        matched = restriction["set_index"] < len(sets)
                     if (pid, sid, eid) == target:
                         matched = (session.get("kind") == "strength"
                                    and fingerprint == swap["base_plan_fingerprint"])
@@ -1741,6 +1768,19 @@ def _prompt_body(message: str, context, health_context_allowed: bool, origin_tic
             "Übernimm replaces_plan aus dem zugehörigen Namen und beide Löschlisten. "
             "Keine Neuanlage und kein anderes Ziel, auch bei abweichendem Freitext."
         )
+        if "scope" in template:
+            selection = template["scope"]
+            if selection["kind"] == "order":
+                action = "Ändere ausschließlich die Reihenfolge der vorhandenen Übungen dieser Einheit."
+            else:
+                fields = "weight_kg" if selection["field"] == "weight" else "reps und ggf. reps_max"
+                action = (f"Ändere ausschließlich {fields} in exercise_id={selection['exercise_id']}, "
+                          f"set_index={selection['set_index']} (erster Satz hat Index 0).")
+            origin_instruction += (
+                f"\n[KORE-TEMPLATE-SCOPE] session_id={selection['session_id']}. {action} "
+                "Sende den vollständigen Plan auf dem vorgegebenen Weg. Beide Löschlisten bleiben leer. "
+                "Erhalte alle Kennungen und alle übrigen Werte unverändert."
+            )
     elif context.get("plan_origin_v2") is True:
         origin_instruction += "\nNur Neuanlage. Keine bestehende Vorlage ersetzen."
     safety = momentum_safety_directive(context)
