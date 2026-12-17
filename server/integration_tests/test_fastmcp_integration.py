@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import importlib
 import logging
+import json
+from unittest.mock import patch
 import os
 import secrets
 import sqlite3
@@ -91,6 +93,34 @@ class FastMCPIntegrationTests(unittest.IsolatedAsyncioTestCase):
             ),
             conversation_id,
         )
+
+    async def test_v2_origin_per_request(self):
+        plan = json.loads((SERVER_ROOT.parent / "contract/synthetic-plan.json").read_text())
+        chat = str(uuid.uuid4())
+        a, b = str(uuid.uuid4()), str(uuid.uuid4())
+        now = int(time.time())
+        def args(mid):
+            ticket = self.origin_ticket.issue_origin_ticket(
+                secret=self.secret_text.encode(), conversation_id=chat, client_message_id=mid,
+                principal="private-mcp", nonce=secrets.token_urlsafe(24),
+                issued_at=now, expires_at=now + 180)
+            return {"plan": plan, "origin_ticket": ticket}
+
+        async with Client(self.mcp_server.mcp) as client:
+            with patch.dict(os.environ, KORE_PLAN_ORIGIN_V2="1"):
+                for mid in (b, a):
+                    await client.call_tool("propose_training_plan", args(mid))
+                replay = await client.call_tool("propose_training_plan", args(a), raise_on_error=False)
+                self.assertTrue(replay.is_error)
+            with patch.dict(os.environ, KORE_PLAN_ORIGIN_V2="0"):
+                disabled = await client.call_tool("propose_training_plan", args(str(uuid.uuid4())),
+                                                  raise_on_error=False)
+                self.assertTrue(disabled.is_error)
+        pending = self.store.pending_plans("private-mcp", version=2)
+        self.assertEqual([p["origin"]["client_message_id"] for p in pending], [b, a])
+        self.assertTrue(all(p["origin"]["version"] == 1 for p in self.store.pending_plans("private-mcp")))
+        for proposal in pending:
+            self.store.ack_plan(proposal["plan_id"], False, "private-mcp")
 
     async def test_in_memory_tool_schema_and_origin_bound_plan_round_trip(self) -> None:
         ticket, conversation_id = self.ticket()

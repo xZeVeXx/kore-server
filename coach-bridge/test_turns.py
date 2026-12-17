@@ -363,6 +363,37 @@ class TurnEndpointTests(unittest.TestCase):
 
     # ---- POST /coach mit client_message_id ------------------------------------------------
 
+    def test_v2_only_on_explicit_health_turn_and_binds_message(self):
+        import base64
+        mid = new_id()
+        options = dict(health_context_allowed=True, consent_scope_version=bridge.CONSENT_SCOPE_VERSION,
+                       plan_origin_v2=True)
+        with patch.dict("os.environ", KORE_PLAN_ORIGIN_V2="1"), patch(
+                "bridge.PLAN_ORIGIN_SECRET", "s"*48), patch(
+                "bridge.PLAN_ORIGIN_PRINCIPAL", "private-test"), patch(
+                "bridge.start_turn_worker") as worker:
+            self.assertIn("plan_origin_v2", bridge.capabilities_payload()["capabilities"])
+            self.assertEqual(self.start(plan_origin_v2=True)[0], 400)
+            self.assertEqual(self.start(**options, health_web_allowed=True)[0], 400)
+            self.assertEqual(self.start(**(options | {"plan_origin_v2": 1}))[0], 400)
+            with patch.dict("os.environ", KORE_PLAN_ORIGIN_V2="0"):
+                self.assertEqual(self.start(**options)[0], 400)
+            self.assertEqual(self.start(message_id=mid, **options)[0], 202)
+            ticket = worker.call_args.kwargs["origin_ticket"]
+            claims = json.loads(base64.urlsafe_b64decode(ticket.split(".")[0] + "=="))
+            self.assertEqual(claims["version"], 2)
+            self.assertEqual(claims["conversation_id"], CONVERSATION)
+            self.assertEqual(claims["client_message_id"], mid)
+            # Verify wire compatibility with the actual MCP verifier.
+            import sys
+            from pathlib import Path
+            root = Path(__file__).parents[1]
+            with patch.object(sys, "path", [str(root / "server"), *sys.path]):
+                from origin_ticket import OriginTicketPolicy, verify_origin_ticket
+                proof = verify_origin_ticket(ticket, policy=OriginTicketPolicy("private-test"),
+                                             secret=b"s"*48)
+                self.assertEqual(proof.client_message_id, mid)
+
     def test_swap_only_accepts_a_bound_complete_target_without_ticket_or_web(self):
         from pathlib import Path
         plan = json.loads((Path(__file__).parents[1] / "contract/synthetic-plan.json").read_text())

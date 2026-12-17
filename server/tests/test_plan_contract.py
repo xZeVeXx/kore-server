@@ -954,6 +954,37 @@ class StorePlanContractTests(unittest.TestCase):
             expires_at=1_800_000_180,
         )
 
+    def test_v2_origin_per_request(self):
+        from origin_ticket import issue_origin_ticket, verify_origin_ticket, OriginTicketPolicy
+        from store import OriginReplayError
+        secret = secrets.token_bytes(48)
+        policy = OriginTicketPolicy("private-main")
+        def signed(message):
+            ticket = issue_origin_ticket(secret=secret, principal=policy.principal,
+                                         conversation_id=CONVERSATION_ID, client_message_id=message,
+                                         issued_at=100, expires_at=200, nonce=secrets.token_urlsafe(24))
+            return verify_origin_ticket(ticket, policy=policy, secret=secret, now=150)
+
+        plan = json.loads((SERVER_ROOT.parent / "contract/synthetic-plan.json").read_text())
+        a, b = str(uuid.uuid4()), str(uuid.uuid4())
+        with self.assertRaises(ValueError):
+            signed("AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA")
+        with self.assertRaises(ValueError):
+            self.store.add_plan(dict(plan, client_message_id=a), signed(b))
+        ids = [self.store.add_plan(plan, signed(mid)) for mid in (b, a)]
+        self.store.add_plan(plan, self.origin())
+        store = KoreStore(self.db_path, instance_id="main-test", principal=policy.principal)
+        store.init()
+        pending = store.pending_plans(policy.principal, version=2)
+        self.assertEqual({p["plan_id"]: p["origin"] for p in pending}, {
+            pid: {"version": 2, "conversation_id": CONVERSATION_ID, "client_message_id": mid}
+            for pid, mid in zip(ids, (b, a))})
+        self.assertEqual([p["origin"]["version"] for p in store.pending_plans(policy.principal)], [1])
+        self.assertTrue(store.ack_plan(ids[0], True, policy.principal))
+        with self.assertRaises(OriginReplayError):
+            store.add_plan(plan, signed(b))
+        self.assertEqual([p["plan_id"] for p in store.pending_plans(policy.principal, version=2)], ids[1:])
+
     def test_invalid_plans_never_consume_nonce_or_enter_pending(self) -> None:
         overlimit = strength_plan()
         overlimit["name"] = "é" * 65

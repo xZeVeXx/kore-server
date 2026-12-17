@@ -658,6 +658,26 @@ class ForgetEndpointTests(unittest.TestCase):
         connection.close()
         return response.status, data
 
+    def test_disconnect_before_body_or_after_execution_never_sends_twice(self):
+        from unittest.mock import Mock
+        handler = object.__new__(bridge.Handler)
+        handler.path = "/coach/forget"
+        handler._authorized = lambda: True
+        payload = b'{"scope":"health"}'
+        handler.headers = {"Content-Length": str(len(payload))}
+        handler.rfile = Mock()
+        handler._send = Mock(side_effect=BrokenPipeError())
+        with patch("bridge.forget") as forget:
+            handler.rfile.read.side_effect = ConnectionResetError()
+            handler.do_POST()
+            forget.assert_not_called()
+            handler._send.assert_not_called()
+            handler.rfile.read.side_effect = None
+            handler.rfile.read.return_value = payload
+            handler.do_POST()
+            forget.assert_called_once()
+            handler._send.assert_called_once_with(200, forget.return_value)
+
     def test_forget_by_reference_answers_with_the_three_counts(self):
         ref = bridge.sign_session("general", CONVERSATION, TIP)
         status, body = self.post({"conversation_id": CONVERSATION, "sessions": [ref]})

@@ -289,8 +289,15 @@ class KoreStore:
             }
             if "origin_principal" not in columns:
                 db.execute("ALTER TABLE plan ADD COLUMN origin_principal TEXT")
+            if "client_message_id" not in columns:
+                db.execute("ALTER TABLE plan ADD COLUMN client_message_id TEXT")
             if "conversation_id" not in columns:
                 db.execute("ALTER TABLE plan ADD COLUMN conversation_id TEXT")
+            db.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS plan_request_idx "
+                "ON plan(origin_principal, conversation_id, client_message_id) "
+                "WHERE client_message_id IS NOT NULL"
+            )
             db.execute(
                 "CREATE TABLE IF NOT EXISTS consumed_origin_nonce ("
                 "nonce TEXT PRIMARY KEY, principal TEXT NOT NULL, "
@@ -412,13 +419,16 @@ class KoreStore:
         if not isinstance(origin, VerifiedOrigin):
             raise TypeError("a verified origin is required")
         self._require_principal(origin.principal)
+        if origin.version != (2 if origin.client_message_id is not None else 1):
+            raise ValueError("invalid origin version")
         normalized_plan = validate_and_normalize_plan(plan)
         plan_id = str(uuid.uuid4())
         stored_plan = dict(normalized_plan)
         stored_plan["plan_id"] = plan_id
         stored_plan["origin"] = {
-            "version": 1,
+            "version": origin.version,
             "conversation_id": origin.conversation_id,
+            **({"client_message_id": origin.client_message_id} if origin.version == 2 else {}),
         }
         encoded_plan = json.dumps(
             stored_plan,
@@ -451,6 +461,12 @@ class KoreStore:
                             "origin ticket nonce was already consumed"
                         ) from error
                     raise
+                if origin.version == 2 and db.execute(
+                    "SELECT 1 FROM plan WHERE origin_principal = ? AND conversation_id = ? "
+                    "AND client_message_id = ?",
+                    (origin.principal, origin.conversation_id, origin.client_message_id),
+                ).fetchone():
+                    raise OriginReplayError("origin request was already consumed")
                 pending_count = db.execute(
                     "SELECT COUNT(*) FROM plan "
                     "WHERE status = 'pending' AND origin_principal = ?",
@@ -463,14 +479,15 @@ class KoreStore:
                 db.execute(
                     "INSERT INTO plan("
                     "id, data, status, created_at, acked_at, "
-                    "origin_principal, conversation_id) "
-                    "VALUES (?, ?, 'pending', ?, NULL, ?, ?)",
+                    "origin_principal, conversation_id, client_message_id) "
+                    "VALUES (?, ?, 'pending', ?, NULL, ?, ?, ?)",
                     (
                         plan_id,
                         encoded_plan,
                         time.time(),
                         origin.principal,
                         origin.conversation_id,
+                        origin.client_message_id,
                     ),
                 )
                 db.commit()
@@ -479,15 +496,17 @@ class KoreStore:
                 raise
         return plan_id
 
-    def pending_plans(self, principal: str) -> list[dict[str, Any]]:
+    def pending_plans(self, principal: str, *, version: int = 1) -> list[dict[str, Any]]:
         self._require_principal(principal)
         with self._connect() as db:
             self._verify_owner(db)
             rows = db.execute(
-                "SELECT id, data, conversation_id FROM plan "
+                "SELECT id, data, conversation_id, client_message_id FROM plan "
                 "WHERE status = 'pending' AND origin_principal = ? "
-                "AND conversation_id IS NOT NULL ORDER BY created_at, id",
-                (principal,),
+                "AND conversation_id IS NOT NULL "
+                "AND CASE WHEN client_message_id IS NULL THEN 1 ELSE 2 END = ? "
+                "ORDER BY created_at, id",
+                (principal, version),
             ).fetchall()
         plans: list[dict[str, Any]] = []
         for row in rows:
@@ -514,9 +533,17 @@ class KoreStore:
                 continue
             data["plan_id"] = plan_id
             data["origin"] = {
-                "version": 1,
+                "version": version,
                 "conversation_id": row["conversation_id"],
             }
+            if version == 2:
+                try:
+                    message = uuid.UUID(row["client_message_id"])
+                except (ValueError, TypeError, AttributeError):
+                    continue
+                if str(message) != row["client_message_id"] or message.variant != uuid.RFC_4122:
+                    continue
+                data["origin"]["client_message_id"] = str(message)
             plans.append(data)
             if len(plans) == MAX_PENDING_PLANS_PER_PRINCIPAL:
                 break
@@ -606,8 +633,8 @@ def add_plan(plan: dict[str, Any], origin: VerifiedOrigin) -> str:
     return _configured_store().add_plan(plan, origin)
 
 
-def pending_plans(principal: str) -> list[dict[str, Any]]:
-    return _configured_store().pending_plans(principal)
+def pending_plans(principal: str, *, version: int = 1) -> list[dict[str, Any]]:
+    return _configured_store().pending_plans(principal, version=version)
 
 
 def ack_plan(plan_id: str, accepted: bool, principal: str) -> bool:

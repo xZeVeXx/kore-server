@@ -1,4 +1,4 @@
-"""Origin-v1 ticket verification shared by the Bridge and kore-server.
+"""Origin-v1/v2 ticket verification shared by the Bridge and kore-server.
 
 The ticket format is ``base64url(canonical-json).base64url(hmac-sha256)``.
 Only the private CoachBridge signs tickets. The server verifies them here; nonce
@@ -67,6 +67,7 @@ class VerifiedOrigin:
     nonce: str
     issued_at: int
     expires_at: int
+    client_message_id: Optional[str] = None
 
 
 def secret_from_env(name: str = "KORE_PLAN_ORIGIN_SECRET") -> bytes:
@@ -106,6 +107,7 @@ def issue_origin_ticket(
     nonce: str,
     issued_at: int,
     expires_at: int,
+    client_message_id: Optional[str] = None,
 ) -> str:
     """Create the canonical ticket that CoachBridge must attach to its tool call."""
     _validate_secret(secret)
@@ -117,6 +119,8 @@ def issue_origin_ticket(
         "issued_at": issued_at,
         "expires_at": expires_at,
     }
+    if client_message_id is not None:
+        claims.update(version=2, client_message_id=client_message_id)
     origin = _parse_claims(claims)
     if origin.expires_at <= origin.issued_at:
         raise ValueError("origin ticket expiry must be after issue time")
@@ -178,11 +182,26 @@ def verify_origin_ticket(
     return origin
 
 
+def _canonical_id(value: str) -> None:
+    if type(value) is not str:
+        raise InvalidOriginTicket("invalid origin identifier")
+    try:
+        parsed = uuid.UUID(value)
+    except ValueError as error:
+        raise InvalidOriginTicket("invalid origin identifier") from error
+    if str(parsed) != value or parsed.variant != uuid.RFC_4122:
+        raise InvalidOriginTicket("invalid origin identifier")
+
+
 def _parse_claims(claims: Mapping[str, Any]) -> VerifiedOrigin:
-    if set(claims) != _CLAIM_KEYS:
-        raise InvalidOriginTicket("origin ticket must contain exactly the v1 fields")
-    if type(claims["version"]) is not int or claims["version"] != 1:
-        raise InvalidOriginTicket("origin ticket version must be integer 1")
+    version = claims.get("version")
+    if type(version) is not int or version not in (1, 2):
+        raise InvalidOriginTicket("unknown origin ticket version")
+    fields = _CLAIM_KEYS if version == 1 else _CLAIM_KEYS | {"client_message_id"}
+    if set(claims) != fields:
+        raise InvalidOriginTicket("unexpected origin fields")
+    if version == 2:
+        _canonical_id(claims["client_message_id"])
     for key in ("conversation_id", "principal", "nonce"):
         if type(claims[key]) is not str:
             raise InvalidOriginTicket(f"origin ticket {key} must be a string")
@@ -191,17 +210,7 @@ def _parse_claims(claims: Mapping[str, Any]) -> VerifiedOrigin:
             raise InvalidOriginTicket(f"origin ticket {key} must be an integer")
 
     conversation_id = claims["conversation_id"]
-    try:
-        parsed_conversation_id = uuid.UUID(conversation_id)
-    except (ValueError, AttributeError) as error:
-        raise InvalidOriginTicket("conversation_id must be a UUID") from error
-    if (
-        str(parsed_conversation_id) != conversation_id
-        or parsed_conversation_id.variant != uuid.RFC_4122
-    ):
-        raise InvalidOriginTicket(
-            "conversation_id must be a canonical lowercase RFC4122 UUID"
-        )
+    _canonical_id(conversation_id)
     principal = claims["principal"]
     if not _PRINCIPAL_PATTERN.fullmatch(principal):
         raise InvalidOriginTicket("origin ticket principal is invalid")
@@ -210,7 +219,8 @@ def _parse_claims(claims: Mapping[str, Any]) -> VerifiedOrigin:
         raise InvalidOriginTicket("origin ticket nonce is invalid")
 
     return VerifiedOrigin(
-        version=1,
+        version=version,
+        client_message_id=claims.get("client_message_id"),
         conversation_id=conversation_id,
         principal=principal,
         nonce=nonce,

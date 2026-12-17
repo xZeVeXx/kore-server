@@ -320,6 +320,8 @@ def propose_training_plan(
         secret=ORIGIN_SECRET,
         policy=ORIGIN_POLICY,
     )
+    if origin.version == 2 and os.environ.get("KORE_PLAN_ORIGIN_V2") != "1":
+        raise ValueError("plan_origin_v2 disabled")
     plan_id = store.add_plan(plan.model_dump(exclude_none=True), origin)
     return {"plan_id": plan_id, "status": "pending"}
 

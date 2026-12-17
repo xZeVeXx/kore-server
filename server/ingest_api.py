@@ -111,7 +111,10 @@ def health() -> dict[str, bool]:
 
 @app.get("/capabilities", dependencies=[Depends(require_ingest_token)])
 def capabilities() -> dict[str, list[str]]:
-    return {"snapshot_capabilities": sorted(SNAPSHOT_CAPABILITIES)}
+    enabled = list(SNAPSHOT_CAPABILITIES)
+    if os.environ.get("KORE_PLAN_ORIGIN_V2") == "1":
+        enabled.append("plan_origin_v2")
+    return {"snapshot_capabilities": sorted(enabled)}
 
 
 def _validate_snapshot_for_storage(payload: dict[str, object]) -> None:
@@ -144,6 +147,12 @@ def ingest(snapshot: Snapshot) -> dict[str, bool]:
             detail="Invalid request",
         ) from None
     return {"ok": True}
+
+
+@app.get("/plan/pending/v2", dependencies=[Depends(require_ingest_token)])
+def pending_plans_v2() -> dict[str, list[dict[str, object]]]:
+    # Keep existing requests readable when new v2 issuance is disabled.
+    return {"plans": store.pending_plans(ORIGIN_POLICY.principal, version=2)}
 
 
 @app.get("/plan/pending", dependencies=[Depends(require_ingest_token)])

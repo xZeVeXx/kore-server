@@ -396,7 +396,7 @@ def plan_origin_configured() -> bool:
     )
 
 
-def create_plan_origin_ticket(conversation_id: str) -> str:
+def create_plan_origin_ticket(conversation_id: str, *, client_message_id=None) -> str:
     """Sign a short-lived ticket; replay prevention is enforced by the MCP plan store."""
     if not valid_conversation_id(conversation_id):
         raise ValueError("conversation_id must be a canonical lowercase RFC 4122 UUID")
@@ -411,6 +411,10 @@ def create_plan_origin_ticket(conversation_id: str) -> str:
         "principal": PLAN_ORIGIN_PRINCIPAL,
         "version": 1,
     }
+    if client_message_id is not None:
+        if not valid_conversation_id(client_message_id):
+            raise ValueError("invalid origin request")
+        payload.update(version=2, client_message_id=client_message_id)
     canonical_json = json.dumps(
         payload,
         ensure_ascii=True,
@@ -441,6 +445,8 @@ def capabilities_payload() -> dict:
         capabilities.append("plan_swap_v1")
     if plan_origin_configured():
         capabilities.append("plan_origin_v1")
+        if os.environ.get("KORE_PLAN_ORIGIN_V2") == "1":
+            capabilities.append("plan_origin_v2")
     if PROMPT_TRANSPORT == "stdin":
         capabilities.append("stdin_prompt_transport_v1")
     if PAIRING.unavailable_reason() is None:
@@ -1289,6 +1295,12 @@ def consent_contract_error(data, require_health: bool = False):
     allowed = data["health_context_allowed"]
     if require_health and not allowed:
         return 403, {"error": "Health-Kontext ist nicht freigegeben"}
+    if "plan_origin_v2" in data and (
+            require_health or data["plan_origin_v2"] is not True
+            or os.environ.get("KORE_PLAN_ORIGIN_V2") != "1" or not plan_origin_configured()
+            or not allowed or data.get(HEALTH_WEB_FIELD) is True
+            or not valid_conversation_id(data.get("client_message_id"))):
+        return 400, {"error": "plan_origin_v2"}
     if "plan_swap_v1" in data and (require_health or "client_message_id" not in data):
         return 400, {"error": "plan_swap_v1"}
     if allowed:
@@ -3783,6 +3795,8 @@ class Handler(BaseHTTPRequestHandler):
             swap = dict(data["plan_swap_v1"], client_message_id=client_message_id)
             context = dict(context, plan_swap_v1=swap)
             origin_ticket = None
+        elif data.get("plan_origin_v2") is True:
+            origin_ticket = create_plan_origin_ticket(conversation_id, client_message_id=client_message_id)
         else:
             origin_ticket = origin_ticket_for(scope, conversation_id)
         try:
@@ -3897,7 +3911,14 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, {"error": str(error)})
             return
         try:
-            data = strict_json_loads(self.rfile.read(n) or b"{}")
+            raw = self.rfile.read(n)
+            if len(raw) != n:
+                self.close_connection = True
+                return
+            data = strict_json_loads(raw or b"{}")
+        except (ConnectionError, TimeoutError):
+            self.close_connection = True
+            return
         except (UnicodeDecodeError, ValueError):
             self._send(400, {"error": "ungültiges JSON"})
             return
@@ -3912,11 +3933,15 @@ class Handler(BaseHTTPRequestHandler):
                 if error := forget_request_error(data):
                     self._send(*error)
                     return
-                self._send(200, forget(
+                result = forget(
                     conversation_id=data.get("conversation_id"),
                     sessions=data.get("sessions"),
                     scope=data.get("scope"),
-                ))
+                )
+                try:
+                    self._send(200, result)
+                except OSError:
+                    self.close_connection = True
                 return
             if self.path == "/coach/adjust-today":
                 code, obj = adjust_today(data)
@@ -3959,7 +3984,13 @@ class Handler(BaseHTTPRequestHandler):
             self._send_turn_error("profile_unsafe")
         except HermesPromptTooLarge:
             self._send(413, {"error": "Coach-Anfrage erzeugt einen zu großen Hermes-Prompt."})
+        except (ConnectionError, TimeoutError):
+            self.close_connection = True
         except Exception as e:
+            if self.path == "/coach/forget":
+                print(f"kore-forget-failed class={type(e).__name__}", file=sys.stderr)
+                self._send(500, {"error": "forget_failed"})
+                return
             journal_turn_failure(turn_id=None, scope="-", error_code="bridge_error",
                                  failure_class=f"bridge_exception:{type(e).__name__}")
             self._send(500, {"error": f"Bridge-Fehler: {type(e).__name__}"})
