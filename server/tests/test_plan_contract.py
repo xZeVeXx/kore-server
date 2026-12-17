@@ -248,6 +248,28 @@ class PlanContractTests(unittest.TestCase):
             self.assertNotIn(key, legacy_exercise)
         self.assertNotIn("reps_max", legacy_exercise["sets"][0])
 
+    def test_v2_only_known_time_keys_can_exceed_one_hundred(self):
+        plan = strength_plan()
+        row = plan["sessions"][0]["exercises"][0]
+        row.update(name="Plank", sets=[dict(weight_kg=0, reps=101, reps_max=600)])
+        for key in (None, "bench_press", "custom:" + str(uuid.uuid4())):
+            if key is not None:
+                row["exercise_key"] = key
+            with self.subTest(key=key), self.assertRaises(InvalidPlanProposal):
+                validate_and_normalize_plan(plan, origin_version=2)
+        for key in ("banded_lateral_walk", "copenhagen_plank", "dead_hang", "plank",
+                    "side_plank", "mountain_climbers", "farmers_walk", "suitcase_carry"):
+            row["exercise_key"] = key
+            with self.subTest(key=key):
+                validate_and_normalize_plan(plan, origin_version=2)
+
+    def test_set_requires_explicit_weight_and_target(self):
+        for partial in ({}, {"weight_kg": 0}, {"reps": 1}, {"reps_max": 10}):
+            plan = strength_plan()
+            plan["sessions"][0]["exercises"][0]["sets"] = [partial]
+            with self.subTest(fields=sorted(partial)):
+                self.assertInvalid(plan)
+
     def test_time_exercise_targets_up_to_600_seconds_pass(self) -> None:
         # The server does not know the measure: `reps` of a plank counts seconds, the app
         # checks each measure itself. 600 is the outer bound, 601 is rejected.
@@ -953,6 +975,35 @@ class StorePlanContractTests(unittest.TestCase):
             issued_at=1_800_000_000,
             expires_at=1_800_000_180,
         )
+
+    def test_v2_measure_bounds_and_invalid_stored_row_isolation(self):
+        from dataclasses import replace
+        def v2():
+            return replace(self.origin(), version=2, client_message_id=str(uuid.uuid4()))
+
+        plan = strength_plan()
+        row = plan["sessions"][0]["exercises"][0]
+        proof = v2()
+        for key, low, high in (("bench_press", 101, None), ("bench_press", 10, 101),
+                               ("unknown", 101, None), ("plank", 4, None),
+                               ("plank", 5, 601), ("plank", 600, 600)):
+            row.update(exercise_key=key, sets=[dict(weight_kg=0, reps=low)])
+            if high is not None:
+                row["sets"][0]["reps_max"] = high
+            with self.subTest(key=key, low=low, high=high), self.assertRaises(InvalidPlanProposal):
+                self.store.add_plan(plan, proof)
+        row.update(exercise_key="bench_press", sets=[dict(weight_kg=0, reps=1, reps_max=100)])
+        valid = self.store.add_plan(plan, proof)
+        row.update(exercise_key="plank", name="Plank", sets=[dict(weight_kg=0, reps=5, reps_max=600)])
+        timed = self.store.add_plan(plan, v2())
+        self.assertEqual(len(self.store.pending_plans("private-main", version=2)), 2)
+        with sqlite3.connect(self.db_path) as db:
+            data = json.loads(db.execute("SELECT data FROM plan WHERE id=?", (timed,)).fetchone()[0])
+            invalid = data["sessions"][0]["exercises"][0]
+            invalid.update(exercise_key="bench_press", sets=[dict(weight_kg=0, reps=101)])
+            db.execute("UPDATE plan SET data=? WHERE id=?", (json.dumps(data), timed))
+        self.assertEqual([p["plan_id"] for p in self.store.pending_plans("private-main", version=2)],
+                         [valid])
 
     def test_pending_budget_is_scoped_to_the_origin_version(self):
         from dataclasses import replace

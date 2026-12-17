@@ -115,6 +115,13 @@ class FastMCPIntegrationTests(unittest.IsolatedAsyncioTestCase):
             spec.loader.exec_module(isolated)
         async with Client(isolated.mcp) as client:
             self.assertEqual([tool.name for tool in await client.list_tools()], ["propose_training_plan"])
+            for invalid_set in ({}, {"weight_kg": 0}, {"reps": 10},
+                                {"weight_kg": 0, "reps": 101}, {"weight_kg": 0, "reps": 10, "reps_max": 101}):
+                invalid = json.loads(json.dumps(plan))
+                invalid["sessions"][0]["exercises"][0].update(exercise_key="bench_press", sets=[invalid_set])
+                response = await client.call_tool("propose_training_plan", dict(args(b), plan=invalid),
+                                                  raise_on_error=False)
+                self.assertTrue(response.is_error)
             for mid in (b, a):
                 await client.call_tool("propose_training_plan", args(mid))
             replay = await client.call_tool("propose_training_plan", args(a), raise_on_error=False)
@@ -239,7 +246,8 @@ class FastMCPIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 "anyOf",
                 set_schema["items"]["properties"]["reps_max"],
             )
-            # Time exercises count seconds in `reps`, up to 600; the app checks each measure.
+            self.assertEqual(set(set_schema["items"]["required"]), {"weight_kg", "reps"})
+            # The outer schema bound also accommodates time exercises.
             self.assertEqual(set_schema["items"]["properties"]["reps"]["maximum"], 600)
             self.assertEqual(set_schema["items"]["properties"]["reps_max"]["maximum"], 600)
             result = await client.call_tool(

@@ -13,7 +13,7 @@ VITAL_UNITS = {
     "sleep": "h", "daylight": "min", "wtemp": "°C", "steps": "steps", "kcal": "kcal",
 }
 SOURCES = {
-    "hrv": ("nightHRV_rmssd", "nightHRV_sdnn"),
+    "hrv": ("nightHRV_rmssd", "nightHRV_sdnn", "nightHRV_appleRMSSD"),
     "rhr": ("dayPulse", "nightPulse_phases", "nightPulse_wholeNight"),
     "bloodPressure": ("bloodPressurePair",), "breathing": ("sleepingBreathingDisturbances",),
     "kcal": ("activeEnergy",), "wtemp": ("wristTemperature",),

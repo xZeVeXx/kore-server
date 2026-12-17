@@ -34,6 +34,17 @@ class CoachDetailsTests(unittest.TestCase):
                     coach_details_v1=dict(version=1, topic=topic, data=copy.deepcopy(self.samples[topic])),
                     **extra)
 
+    def test_apple_night_hrv_is_distinct_and_key_bound(self):
+        request = self.request("vital")
+        data = request["coach_details_v1"]["data"]
+        del data["diastolic"]
+        data.update(key="hrv", unit="ms", source="nightHRV_appleRMSSD")
+        self.assertIsNone(bridge.chat_contract_error(request))
+        data["source"] = "dayHRV_appleRMSSD"
+        self.assertIsNotNone(bridge.chat_contract_error(request))
+        data.update(key="rhr", unit="bpm", source="nightHRV_appleRMSSD")
+        self.assertIsNotNone(bridge.chat_contract_error(request))
+
     def test_accepted_data_reaches_only_an_isolated_worker(self):
         handler = object.__new__(bridge.Handler)
         request = self.request("week")

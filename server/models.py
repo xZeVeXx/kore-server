@@ -86,22 +86,24 @@ class StrictSnapshotModel(BaseModel):
 
 
 class PlanSet(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     weight_kg: float = Field(
-        default=0,
+        strict=True,
         ge=0,
         le=MAXIMUM_WEIGHT_KG,
         allow_inf_nan=False,
     )
     # Repetitions, or seconds for a time exercise; the app checks each measure (plan_contract.py).
     reps: int = Field(
-        default=1,
+        strict=True,
         ge=1,
         le=MAXIMUM_SET_TARGET,
-        description='Repetitions; seconds for an exercise with reps_unit "seconds" in the app context.',
+        description='1–100 repetitions. For 5–600 seconds include the time exercise catalogue key.',
     )
     reps_max: Annotated[
         int,
-        Field(ge=1, le=MAXIMUM_SET_TARGET),
+        Field(ge=1, le=MAXIMUM_SET_TARGET, strict=True),
     ] | SkipJsonSchema[None] = None
 
 

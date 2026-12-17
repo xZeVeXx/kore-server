@@ -24,10 +24,17 @@ EXERCISE_NAME_BYTES = 128
 EXERCISE_NOTE_BYTES = 512
 SETS_PER_EXERCISE = 20
 MAXIMUM_WEIGHT_KG = 1_000.0
-# Outer bound of a set target (`reps`, `reps_max`). The server does not know an exercise's measure:
-# for repetition exercises the target counts repetitions, for time exercises (plank, carry, ...)
-# seconds, 5 to 600. The app checks each measure itself (repetitions up to 50, seconds up to 600).
+# The shared model is parsed before the origin ticket. Preserve the legacy
+# outer bound there. Only known time keys prove the higher v2 limit.
 MAXIMUM_SET_TARGET = 600
+MAXIMUM_REPETITIONS = 100
+MINIMUM_SECONDS = 5
+# ExerciseCatalog.json entries with scoring == time. Never infer a longer
+# target from a display name, an unknown key or a private custom exercise.
+TIME_EXERCISE_KEYS = frozenset({
+    "banded_lateral_walk", "copenhagen_plank", "dead_hang", "plank",
+    "side_plank", "mountain_climbers", "farmers_walk", "suitcase_carry",
+})
 MAXIMUM_REST_SECONDS = 300
 MAXIMUM_WARMUP_SETS = 5
 MAXIMUM_WARMUP_WEIGHT_KG = 500.0
@@ -134,7 +141,10 @@ def validate_and_normalize_plan(
     value: Any,
     *,
     allow_server_envelope: bool = False,
+    origin_version: int = 1,
 ) -> dict[str, Any]:
+    if type(origin_version) is not int or origin_version not in (1, 2):
+        raise InvalidPlanProposal("unsupported origin version")
     plan = _mapping(value, "plan")
     allowed_plan_keys = _PLAN_PROPOSAL_KEYS
     if allow_server_envelope:
@@ -300,15 +310,22 @@ def validate_and_normalize_plan(
                 minimum=1,
                 maximum=SETS_PER_EXERCISE,
             )
+            minimum, maximum = 1, MAXIMUM_SET_TARGET
+            if origin_version == 2:
+                key = exercise.get("exercise_key")
+                if isinstance(key, str) and key in TIME_EXERCISE_KEYS:
+                    minimum = MINIMUM_SECONDS
+                else:
+                    maximum = MAXIMUM_REPETITIONS
             normalized_sets: list[dict[str, Any]] = []
             for raw_set in raw_sets:
                 plan_set = _mapping(raw_set, "set")
                 _reject_unknown_keys(plan_set, "set", _SET_KEYS)
-                weight = _finite_number(plan_set.get("weight_kg", 0), "weight_kg")
-                repetitions = _exact_integer(plan_set.get("reps", 1), "reps")
+                weight = _finite_number(plan_set.get("weight_kg"), "weight_kg")
+                repetitions = _exact_integer(plan_set.get("reps"), "reps")
                 if not 0 <= weight <= MAXIMUM_WEIGHT_KG:
                     raise InvalidPlanProposal("weight_kg is outside Swift bounds")
-                if not 1 <= repetitions <= MAXIMUM_SET_TARGET:
+                if not minimum <= repetitions <= maximum:
                     raise InvalidPlanProposal("reps is outside Swift bounds")
                 normalized_set = {"weight_kg": weight, "reps": repetitions}
                 if "reps_max" in plan_set:
@@ -316,7 +333,7 @@ def validate_and_normalize_plan(
                         plan_set["reps_max"],
                         "reps_max",
                     )
-                    if not repetitions < repetitions_maximum <= MAXIMUM_SET_TARGET:
+                    if not repetitions < repetitions_maximum <= maximum:
                         raise InvalidPlanProposal(
                             "reps_max must be greater than reps and within Swift bounds"
                         )

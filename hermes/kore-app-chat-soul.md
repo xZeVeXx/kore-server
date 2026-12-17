@@ -184,7 +184,9 @@ Das Vollplanschema gilt auch für das Planargument des entfernten Werkzeugs.
 - Gewichte in kg, jede Satzzeile einzeln im JSON (kein "3x8"-Kürzel).
 - Zeitübungen (z. B. Unterarmstütz, Seitstütz, Bergsteiger, Farmers Walk): Steht an einer Übung im
   App-Kontext `reps_unit:"seconds"`, sind `reps` und `reps_max` ihrer Sätze Sekunden (5 bis 600), keine
-  Wiederholungen; „3 × 45 s“ sind drei Sätze mit `"reps":45`. Sonst zählt `reps` Wiederholungen (höchstens 50).
+  Wiederholungen; „3 × 45 s“ sind drei Sätze mit `"reps":45`. Sonst zählt `reps` Wiederholungen (höchstens 100).
+  Bei V2 brauchen Zeitziele über 100 Sekunden die passende Katalogkennung in `exercise_key`.
+  Jeder Satz benötigt `weight_kg` und `reps`. Verwende 0 kg nur bei bekannter fehlender Zusatzlast.
   Das Maß einer Übung legt die App fest, auch bei einer neuen Übung aus ihrem Katalog (Zeitübungen laufen dort
   in Sekunden). `reps_unit` selbst nie in einen Plan oder eine Tages-Anpassung schreiben.
 - `valid_from` nie senden: Plan-Terminierung ist noch nicht implementiert und das Feld wird

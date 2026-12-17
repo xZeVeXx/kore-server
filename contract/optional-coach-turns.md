@@ -78,6 +78,17 @@ supported exercise fields and an origin object containing `version: 2`,
 through the existing path. Disable issuance first, drain existing v2 proposals
 through the v2 endpoint, then roll back. An old binary cannot filter v2 rows.
 
+## Set targets
+
+Every set requires explicit numeric `weight_kg` and integral `reps`. If present,
+`reps_max` must exceed `reps` and satisfy the same upper bound. V2 accepts
+1–100 repetitions and 5–600 seconds for the time keys listed in
+`server/plan_contract.py`. Check this list against the app catalogue on updates.
+Without a recognized time key, including for custom exercises, the server
+cannot verify the time unit and limits the target to 100. V2 validates again
+on read and skips invalid proposals individually. This does not acknowledge
+or delete them.
+
 ## Recovering an occupied v2 slot
 
 In the enabled v2 MCP process only, when all four v2 slots are full, a new

@@ -424,7 +424,7 @@ class KoreStore:
         self._require_principal(origin.principal)
         if origin.version != (2 if origin.client_message_id is not None else 1):
             raise ValueError("invalid origin version")
-        normalized_plan = validate_and_normalize_plan(plan)
+        normalized_plan = validate_and_normalize_plan(plan, origin_version=origin.version)
         if origin.version == 2 and (
                 normalized_plan.get("replaces_plan_id") != origin.template_plan_id
                 or normalized_plan.get("base_plan_fingerprint") != origin.base_plan_fingerprint):
@@ -534,6 +534,7 @@ class KoreStore:
                 data = validate_and_normalize_plan(
                     json.loads(row["data"]),
                     allow_server_envelope=True,
+                    origin_version=version,
                 )
                 plan_id = validate_plan_id(row["id"])
                 parsed_id = uuid.UUID(row["conversation_id"])
