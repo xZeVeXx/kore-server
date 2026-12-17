@@ -51,6 +51,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pairing
+import coach_details
 
 TOKEN = os.environ.get("KORE_BRIDGE_TOKEN", "")
 # Device pairing (contract/pairing-v1.md): state shared with the ingest container (read-only there).
@@ -448,6 +449,8 @@ def capabilities_payload() -> dict:
     capabilities = list(BRIDGE_CAPABILITIES)
     if isolated_enabled():
         capabilities.append("coach_isolated_v1")
+        if os.environ.get("KORE_COACH_DETAILS_V1") == "1":
+            capabilities.append("coach_details_v1")
     if isolated_enabled() and os.environ.get("KORE_PLAN_SWAP_V1") == "1":
         capabilities.append("plan_swap_v1")
     if plan_origin_configured():
@@ -1302,6 +1305,12 @@ def consent_contract_error(data, require_health: bool = False):
     allowed = data["health_context_allowed"]
     if require_health and not allowed:
         return 403, {"error": "Health-Kontext ist nicht freigegeben"}
+    if "coach_details_v1" in data and (
+            not allowed or data.get("coach_isolated_v1") is not True
+            or os.environ.get("KORE_COACH_DETAILS_V1") != "1" or "plan_swap_v1" in data
+            or not isinstance(data.get("context", {}), dict)
+            or not coach_details.valid(data["coach_details_v1"], data.get("context", {}))):
+        return 400, {"error": "coach_details_v1"}
     if "coach_isolated_v1" in data and (
             data["coach_isolated_v1"] is not True or not isolated_enabled()
             or data.get(HEALTH_WEB_FIELD) is True or "plan_origin_v2" in data
@@ -1321,8 +1330,15 @@ def consent_contract_error(data, require_health: bool = False):
             return 403, {"error": "Consent-Scope fehlt oder ist nicht unterstützt"}
         if "context" in data and not isinstance(data["context"], dict):
             return 400, {"error": "Health-Kontext muss ein JSON-Objekt sein"}
-        if "plan_swap_v1" in data.get("context", {}):
-            return 400, {"error": "plan_swap_v1"}
+        context = data.get("context", {})
+        if {"plan_swap_v1", "coach_details_v1", "coach_isolated_v1", "plan_origin_v2"} & context.keys():
+            return 400, {"error": "reserved_context_field"}
+        if any(key in data for key in ("coach_isolated_v1", "plan_swap_v1", "plan_origin_v2")):
+            try:
+                if coach_details.size(context) > 65536:
+                    return 413, {"error": "context_too_large"}
+            except (ValueError, RecursionError):
+                return 400, {"error": "invalid_context"}
         if "context" in data and momentum_context_error(data["context"]):
             return 400, {"error": "kore_momentum entspricht nicht dem unterstützten Vertrag"}
         if "context" in data and patterns_context_error(data["context"]):
@@ -3814,9 +3830,14 @@ class Handler(BaseHTTPRequestHandler):
         if "plan_swap_v1" in data:
             swap = dict(data["plan_swap_v1"], client_message_id=client_message_id)
             context = dict(context, plan_swap_v1=swap)
+            if coach_details.size(context) > 65536:
+                self._send(413, {"error": "context_too_large"})
+                return
             origin_ticket = None
         elif data.get("coach_isolated_v1") is True:
             origin_ticket = None
+            if "coach_details_v1" in data:
+                context = dict(context or {}, coach_details_v1=data["coach_details_v1"])
         elif data.get("plan_origin_v2") is True:
             origin_ticket = create_plan_origin_ticket(conversation_id, client_message_id=client_message_id)
         else:
