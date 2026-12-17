@@ -1,0 +1,340 @@
+{
+  "schema_version": "1.0",
+  "name": "Synthetic",
+  "replaces_plan_id": "00000000-0000-4000-8000-000000000002",
+  "base_plan_fingerprint": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "removed_session_ids": [],
+  "removed_exercise_ids": [],
+  "sessions": [
+    {
+      "session_id": "00000000-0000-4000-8000-000000000003",
+      "name": "Unit 0",
+      "kind": "strength",
+      "exercises": [
+        {
+          "name": "Row",
+          "exercise_id": "00000000-0000-4000-8000-000000000004",
+          "sets": [
+            {
+              "weight_kg": 20,
+              "reps": 8,
+              "reps_max": 10
+            }
+          ],
+          "warmup_sets": 1,
+          "superset_group": 1
+        },
+        {
+          "name": "Row",
+          "exercise_id": "00000000-0000-4000-8000-000000000005",
+          "sets": [
+            {
+              "weight_kg": 20,
+              "reps": 8,
+              "reps_max": 10
+            }
+          ],
+          "warmup_sets": 1,
+          "superset_group": 1
+        },
+        {
+          "name": "Row",
+          "exercise_id": "00000000-0000-4000-8000-000000000006",
+          "sets": [
+            {
+              "weight_kg": 0,
+              "reps": 8,
+              "reps_max": 10
+            }
+          ],
+          "warmup_sets": 1
+        },
+        {
+          "name": "Row",
+          "exercise_id": "00000000-0000-4000-8000-000000000007",
+          "sets": [
+            {
+              "weight_kg": 20,
+              "reps": 8,
+              "reps_max": 10
+            }
+          ],
+          "warmup_sets": 1
+        },
+        {
+          "name": "Row",
+          "exercise_id": "00000000-0000-4000-8000-000000000008",
+          "sets": [
+            {
+              "weight_kg": 20,
+              "reps": 8,
+              "reps_max": 10
+            }
+          ],
+          "warmup_sets": 1
+        },
+        {
+          "name": "Row",
+          "exercise_id": "00000000-0000-4000-8000-000000000009",
+          "sets": [
+            {
+              "weight_kg": 20,
+              "reps": 8,
+              "reps_max": 10
+            }
+          ],
+          "warmup_sets": 1
+        }
+      ]
+    },
+    {
+      "session_id": "00000000-0000-4000-8000-000000000013",
+      "name": "Unit 1",
+      "kind": "strength",
+      "exercises": [
+        {
+          "name": "Row",
+          "exercise_id": "00000000-0000-4000-8000-000000000014",
+          "sets": [
+            {
+              "weight_kg": 20,
+              "reps": 8,
+              "reps_max": 10
+            }
+          ],
+          "warmup_sets": 1,
+          "superset_group": 1
+        },
+        {
+          "name": "Row",
+          "exercise_id": "00000000-0000-4000-8000-000000000015",
+          "sets": [
+            {
+              "weight_kg": 20,
+              "reps": 8,
+              "reps_max": 10
+            }
+          ],
+          "warmup_sets": 1,
+          "superset_group": 1
+        },
+        {
+          "name": "Row",
+          "exercise_id": "00000000-0000-4000-8000-000000000016",
+          "sets": [
+            {
+              "weight_kg": 0,
+              "reps": 8,
+              "reps_max": 10
+            }
+          ],
+          "warmup_sets": 1
+        },
+        {
+          "name": "Row",
+          "exercise_id": "00000000-0000-4000-8000-000000000017",
+          "sets": [
+            {
+              "weight_kg": 20,
+              "reps": 8,
+              "reps_max": 10
+            }
+          ],
+          "warmup_sets": 1
+        },
+        {
+          "name": "Row",
+          "exercise_id": "00000000-0000-4000-8000-000000000018",
+          "sets": [
+            {
+              "weight_kg": 20,
+              "reps": 8,
+              "reps_max": 10
+            }
+          ],
+          "warmup_sets": 1
+        },
+        {
+          "name": "Row",
+          "exercise_id": "00000000-0000-4000-8000-000000000019",
+          "sets": [
+            {
+              "weight_kg": 20,
+              "reps": 8,
+              "reps_max": 10
+            }
+          ],
+          "warmup_sets": 1
+        }
+      ]
+    },
+    {
+      "session_id": "00000000-0000-4000-8000-000000000023",
+      "name": "Unit 2",
+      "kind": "strength",
+      "exercises": [
+        {
+          "name": "Row",
+          "exercise_id": "00000000-0000-4000-8000-000000000024",
+          "sets": [
+            {
+              "weight_kg": 20,
+              "reps": 8,
+              "reps_max": 10
+            }
+          ],
+          "warmup_sets": 1,
+          "superset_group": 1
+        },
+        {
+          "name": "Row",
+          "exercise_id": "00000000-0000-4000-8000-000000000025",
+          "sets": [
+            {
+              "weight_kg": 20,
+              "reps": 8,
+              "reps_max": 10
+            }
+          ],
+          "warmup_sets": 1,
+          "superset_group": 1
+        },
+        {
+          "name": "Row",
+          "exercise_id": "00000000-0000-4000-8000-000000000026",
+          "sets": [
+            {
+              "weight_kg": 0,
+              "reps": 8,
+              "reps_max": 10
+            }
+          ],
+          "warmup_sets": 1
+        },
+        {
+          "name": "Row",
+          "exercise_id": "00000000-0000-4000-8000-000000000027",
+          "sets": [
+            {
+              "weight_kg": 20,
+              "reps": 8,
+              "reps_max": 10
+            }
+          ],
+          "warmup_sets": 1
+        },
+        {
+          "name": "Row",
+          "exercise_id": "00000000-0000-4000-8000-000000000028",
+          "sets": [
+            {
+              "weight_kg": 20,
+              "reps": 8,
+              "reps_max": 10
+            }
+          ],
+          "warmup_sets": 1
+        },
+        {
+          "name": "Row",
+          "exercise_id": "00000000-0000-4000-8000-000000000029",
+          "sets": [
+            {
+              "weight_kg": 20,
+              "reps": 8,
+              "reps_max": 10
+            }
+          ],
+          "warmup_sets": 1
+        }
+      ]
+    },
+    {
+      "session_id": "00000000-0000-4000-8000-000000000033",
+      "name": "Unit 3",
+      "kind": "strength",
+      "exercises": [
+        {
+          "name": "Row",
+          "exercise_id": "00000000-0000-4000-8000-000000000034",
+          "sets": [
+            {
+              "weight_kg": 20,
+              "reps": 8,
+              "reps_max": 10
+            }
+          ],
+          "warmup_sets": 1,
+          "superset_group": 1
+        },
+        {
+          "name": "Row",
+          "exercise_id": "00000000-0000-4000-8000-000000000035",
+          "sets": [
+            {
+              "weight_kg": 20,
+              "reps": 8,
+              "reps_max": 10
+            }
+          ],
+          "warmup_sets": 1,
+          "superset_group": 1
+        },
+        {
+          "name": "Row",
+          "exercise_id": "00000000-0000-4000-8000-000000000036",
+          "sets": [
+            {
+              "weight_kg": 0,
+              "reps": 8,
+              "reps_max": 10
+            }
+          ],
+          "warmup_sets": 1
+        },
+        {
+          "name": "Row",
+          "exercise_id": "00000000-0000-4000-8000-000000000037",
+          "sets": [
+            {
+              "weight_kg": 20,
+              "reps": 8,
+              "reps_max": 10
+            }
+          ],
+          "warmup_sets": 1
+        },
+        {
+          "name": "Row",
+          "exercise_id": "00000000-0000-4000-8000-000000000038",
+          "sets": [
+            {
+              "weight_kg": 20,
+              "reps": 8,
+              "reps_max": 10
+            }
+          ],
+          "warmup_sets": 1
+        }
+      ]
+    },
+    {
+      "session_id": "00000000-0000-4000-8000-000000000043",
+      "name": "Unit 4",
+      "kind": "cardio",
+      "exercises": [],
+      "cardio_target": {
+        "duration_min": 30
+      }
+    },
+    {
+      "session_id": "00000000-0000-4000-8000-000000000053",
+      "name": "Unit 5",
+      "kind": "cardio",
+      "exercises": [],
+      "cardio_target": {
+        "distance_km": 5
+      }
+    }
+  ]
+}

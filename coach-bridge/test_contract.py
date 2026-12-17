@@ -19,6 +19,14 @@ def contract_values() -> list:
 
 
 class CapabilityContractTests(unittest.TestCase):
+    def test_synthetic_plan_fits_the_chat_wire_format(self):
+        plan = json.loads(CONTRACT.with_name("synthetic-plan.json").read_text())
+        rows = [r for s in plan["sessions"] for r in s["exercises"]]
+        self.assertEqual(len(plan["sessions"]), 6)
+        self.assertEqual(len({r["exercise_id"] for r in rows}), 23)
+        self.assertLess(len(json.dumps(plan).encode()), 65536)
+        self.assertEqual(bridge.strict_json_loads(json.dumps(plan)), plan)
+
     def test_contract_is_a_sorted_unique_list_of_the_twelve_0_10_values(self):
         values = contract_values()
         self.assertEqual(values, sorted(set(values)))

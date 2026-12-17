@@ -89,6 +89,29 @@ def cardio_plan() -> dict[str, object]:
 
 
 class PlanContractTests(unittest.TestCase):
+    def test_structure_does_not_authorize_replacement(self):
+        plan = json.loads((SERVER_ROOT.parent / "contract/synthetic-plan.json").read_text())
+        baseline = validate_and_normalize_plan(plan)
+        row = plan["sessions"][0]["exercises"][0]
+        row["name"] = "Press"
+        result = validate_and_normalize_plan(plan)
+        baseline["sessions"][0]["exercises"][0]["name"] = "Press"
+        self.assertEqual(result, baseline)
+        # Both proposals are structurally valid. Only the phone has the live
+        # template and the approved scope to detect these additional changes.
+        plan["sessions"][1]["exercises"][1]["warmup_sets"] = 2
+        self.assertNotEqual(validate_and_normalize_plan(plan), result)
+        plan["sessions"][1]["exercises"][1]["warmup_sets"] = 1
+        plan["removed_exercise_ids"].append(row.pop("exercise_id"))
+        self.assertNotEqual(validate_and_normalize_plan(plan), result)
+        row["exercise_id"] = plan["sessions"][1]["exercises"][0]["exercise_id"]
+        self.assertInvalid(plan)
+
+    def test_unsupported_time_units_fail_closed(self):
+        plan = strength_plan()
+        plan["sessions"][0]["exercises"][0]["reps_unit"] = "seconds"
+        self.assertInvalid(plan)
+
     def assertInvalid(self, plan: dict[str, object]) -> None:
         with self.assertRaises(InvalidPlanProposal):
             validate_and_normalize_plan(plan)
