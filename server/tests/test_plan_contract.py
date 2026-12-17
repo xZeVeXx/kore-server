@@ -954,6 +954,19 @@ class StorePlanContractTests(unittest.TestCase):
             expires_at=1_800_000_180,
         )
 
+    def test_pending_budget_is_scoped_to_the_origin_version(self):
+        from dataclasses import replace
+        from store import PendingPlanLimitError
+        def origin(version):
+            return replace(self.origin(), version=version,
+                           client_message_id=str(uuid.uuid4()) if version == 2 else None)
+        for version in (2, 1):
+            for _ in range(4):
+                self.store.add_plan(strength_plan(), origin(version))
+            with self.assertRaises(PendingPlanLimitError):
+                self.store.add_plan(strength_plan(), origin(version))
+            self.assertEqual(len(self.store.pending_plans("private-main", version=version)), 4)
+
     def test_v2_origin_per_request(self):
         from origin_ticket import issue_origin_ticket, verify_origin_ticket, OriginTicketPolicy
         from store import OriginReplayError

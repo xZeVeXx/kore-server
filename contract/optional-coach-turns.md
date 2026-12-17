@@ -55,8 +55,35 @@ The bridge starts a fresh session with the kore toolset and signs the app
 message ID. Tickets remain single use. A second ticket for the same principal,
 conversation and message cannot create another proposal, even after ack.
 
+Both remote proposals and swaps require a complete local library. Explicitly
+send an empty list with both counts zero for a new plan in an empty library.
+Truncated projections cannot issue v2 tickets. Each version has four pending
+slots per principal. A conflict with an isolated request or a different
+scope never returns the running turn ID. For an otherwise exact swap returned
+as bare JSON, the bridge may ask once for the missing fence within the
+original timeout. It discards a changed candidate and never retries MCP.
+
 The authenticated GET `/plan/pending/v2` returns only v2 plans with all
 supported exercise fields and an origin object containing `version: 2`,
 `conversation_id` and `client_message_id`. Fetch v1 separately. Acknowledge
 through the existing path. Disable issuance first, drain existing v2 proposals
 through the v2 endpoint, then roll back. An old binary cannot filter v2 rows.
+
+## Staged activation
+
+1. Keep all opt-ins off. Test the matching bridge, repository profile template,
+   MCP and ingest release on a separate synthetic instance. Confirm the
+   deployed profile has no memory preloads or external integrations.
+2. With the bridge still disabled for v2, set `KORE_PLAN_ORIGIN_V2=1` in the
+   Compose environment and recreate both services on that release. Compose
+   forwards this flag to ingest and MCP only. Verify authenticated capabilities
+   and check that MCP lists exactly one tool, `propose_training_plan`. If
+   either check fails, keep issuance disabled. Never mix a new bridge with
+   an old, full-tool MCP process.
+3. Configure the isolated bridge separately with the matching profile and
+   the chosen flags. Verify both negotiated paths and both pending queues
+   before enabling any client. Keep legacy readers on their own instance if
+   they need snapshot tools.
+4. For rollback, disable bridge issuance first, end active turns and allow
+   outstanding tickets to expire. Reconcile all pending v2 proposals before
+   replacing any service or restoring legacy read access.

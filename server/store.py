@@ -469,8 +469,9 @@ class KoreStore:
                     raise OriginReplayError("origin request was already consumed")
                 pending_count = db.execute(
                     "SELECT COUNT(*) FROM plan "
-                    "WHERE status = 'pending' AND origin_principal = ?",
-                    (origin.principal,),
+                    "WHERE status = 'pending' AND origin_principal = ? "
+                    "AND CASE WHEN client_message_id IS NULL THEN 1 ELSE 2 END = ?",
+                    (origin.principal, origin.version),
                 ).fetchone()[0]
                 if pending_count >= MAX_PENDING_PLANS_PER_PRINCIPAL:
                     raise PendingPlanLimitError(

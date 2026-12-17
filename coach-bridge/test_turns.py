@@ -383,6 +383,37 @@ class TurnEndpointTests(unittest.TestCase):
             args = fake.calls[0][0]
             self.assertEqual(args[args.index("-t") + 1], "skills")
 
+    def test_profile_and_compose_support_explicit_turn_routes(self):
+        from pathlib import Path
+        root = Path(__file__).parents[1]
+        profile = (root / "hermes/kore-app-chat-soul.md").read_text()
+        self.assertIn("[KORE-PLAN-ORIGIN-V2]", profile)
+        self.assertIn("[KORE-PLAN-SWAP]", profile)
+        example = profile.split("```kore-plan-swap\n")[1].split("```")[0]
+        self.assertEqual(set(bridge.strict_json_loads(example)), {
+            "version", "operation", "plan_id", "session_id", "exercise_id",
+            "base_plan_fingerprint", "client_message_id", "exercise_key"})
+        compose = (root / "docker-compose.yml").read_text()
+        sections = compose.split("  mcp:\n")
+        self.assertEqual(len(sections), 2)
+        for service in sections:
+            self.assertIn('KORE_PLAN_ORIGIN_V2: "${KORE_PLAN_ORIGIN_V2:-0}"', service)
+
+    def test_conflict_never_discloses_other_scope_or_isolated_turn(self):
+        health = dict(health_context_allowed=True, consent_scope_version=bridge.CONSENT_SCOPE_VERSION)
+        isolated = dict(coach_isolated_v1=True)
+        with patch.dict("os.environ", KORE_COACH_ISOLATED_V1="1"), patch("bridge.start_turn_worker"):
+            for first, second in ((health | isolated, {}), (health, {}), ({}, health),
+                                  ({}, isolated), (isolated, {}), (isolated, isolated)):
+                chat = new_id()
+                with patch.object(bridge, "TURNS", bridge.TurnStore()):
+                    code, running = self.start(conversation=chat, **first)
+                    self.assertEqual(code, 202)
+                    code, conflict = self.start(conversation=chat, **second)
+                    self.assertEqual(code, 409)
+                    self.assertNotIn(running["turn_id"], json.dumps(conflict))
+                    self.assertNotIn("turn_id", conflict)
+
     def test_v2_only_on_explicit_health_turn_and_binds_message(self):
         import base64
         mid = new_id()
@@ -398,8 +429,25 @@ class TurnEndpointTests(unittest.TestCase):
             self.assertEqual(self.start(**(options | {"plan_origin_v2": 1}))[0], 400)
             with patch.dict("os.environ", KORE_PLAN_ORIGIN_V2="0"):
                 self.assertEqual(self.start(**options)[0], 400)
-            self.assertEqual(self.start(message_id=mid, **options)[0], 202)
+            scope = dict(complete=True, total_plan_count=0, included_plan_count=0)
+            context = dict(plans=[], plans_scope=scope)
+            with patch("bridge.create_plan_origin_ticket") as signer:
+                self.assertEqual(self.start(**options)[0], 400)
+                for bad in (dict(context, plans_scope=dict(scope, complete=False)),
+                            dict(context, plans_truncated=True),
+                            dict(context, plans_scope=dict(scope, included_plan_count=1)),
+                            dict(context, plans_scope=dict(scope, total_plan_count=False))):
+                    self.assertEqual(self.start(**options, context=bad)[0], 400)
+                full = dict(context, padding="")
+                full["padding"] = "x" * (65536 - bridge.coach_details.size(full))
+                self.assertEqual(self.start(**options, context=full)[0], 413)
+                signer.assert_not_called()
+            self.assertEqual(self.start(message_id=mid, **options, context=context)[0], 202)
             ticket = worker.call_args.kwargs["origin_ticket"]
+            prompt = bridge.build_prompt("test", worker.call_args.kwargs["context"], True, ticket)
+            self.assertIn("[KORE-PLAN-ORIGIN-V2]", prompt)
+            self.assertNotIn("Alternative", prompt)
+            self.assertNotIn(bridge.PLAN_CARD_DIRECTIVE, prompt)
             claims = json.loads(base64.urlsafe_b64decode(ticket.split(".")[0] + "=="))
             self.assertEqual(claims["version"], 2)
             self.assertEqual(claims["conversation_id"], CONVERSATION)
@@ -413,6 +461,46 @@ class TurnEndpointTests(unittest.TestCase):
                 proof = verify_origin_ticket(ticket, policy=OriginTicketPolicy("private-test"),
                                              secret=b"s"*48)
                 self.assertEqual(proof.client_message_id, mid)
+
+    def test_swap_retries_only_an_unfenced_exact_match_once(self):
+        target = dict(version=1, operation="replace_exercise", plan_id=new_id(), exercise_id=new_id(),
+                      session_id=new_id(), client_message_id=new_id(), base_plan_fingerprint="sha256:" + "a"*64)
+        candidate = dict(target, exercise_key="row")
+        raw = json.dumps(candidate)
+        for reply, count in ((raw, 2), (json.dumps(dict(candidate, exercise_id=new_id())), 1),
+                             (json.dumps(dict(candidate, note="x")), 1), ("unclear", 1),
+                             ("```kore-plan-swap\n" + raw + "\n```", 1)):
+            with self.subTest(count=count):
+                fake = FakeHermes(before=records(text(reply), result_record(reply, SESSION_ID)), block=False)
+                with patch("bridge._run_process_bounded", side_effect=fake):
+                    outcome = bridge.run_turn("test", scope="health", conversation_id=CONVERSATION,
+                                              context={"plan_swap_v1": target}, origin_ticket=None,
+                                              session_ref=None)
+                self.assertIsNone(outcome.error_code)
+                self.assertEqual(len(fake.calls), count)
+                for args, kwargs in fake.calls:
+                    self.assertEqual(args[args.index("-t") + 1], "skills")
+                    self.assertIn(target["client_message_id"].encode(), kwargs["input_bytes"])
+
+    def test_repair_uses_original_candidate_and_remaining_budget(self):
+        target = dict(version=1, operation="replace_exercise", plan_id=new_id(), exercise_id=new_id(),
+                      session_id=new_id(), client_message_id=new_id(), base_plan_fingerprint="sha256:" + "a"*64)
+        raw = json.dumps(dict(target, exercise_key="row"))
+        for key in ("row", "other"):
+            result = "```kore-plan-swap\n" + json.dumps(dict(target, exercise_key=key)) + "\n```"
+            def answer(args, **kwargs):
+                reply = raw if answer.calls == 0 else result
+                answer.calls += 1
+                return FakeHermes(before=records(text(reply), result_record(reply, SESSION_ID)),
+                                  block=False)(args, **kwargs)
+            answer.calls = 0
+            with patch("bridge._run_process_bounded", side_effect=answer) as run:
+                outcome = bridge.run_turn("test", scope="health", conversation_id=CONVERSATION,
+                                          context={"plan_swap_v1": target}, origin_ticket=None,
+                                          session_ref=None)
+            self.assertEqual(outcome.reply, result if key == "row" else raw)
+            self.assertEqual(run.call_count, 2)
+            self.assertLessEqual(run.call_args.kwargs["timeout"], bridge.TIMEOUT)
 
     def test_swap_only_accepts_a_bound_complete_target_without_ticket_or_web(self):
         from pathlib import Path
@@ -438,6 +526,21 @@ class TurnEndpointTests(unittest.TestCase):
                           dict(plan_swap_v1=dict(swap, exercise_id=new_id())),
                           dict(plan_swap_v1=dict(swap, base_plan_fingerprint="sha256:" + "b"*64))):
                 self.assertEqual(self.start(**(options | extra))[0], 400)
+            options["context"]["plans_truncated"] = True
+            self.assertEqual(self.start(**options)[0], 400)
+            del options["context"]["plans_truncated"]
+            row = session["exercises"][0]
+            old_sets = row["sets"]
+            row["sets"] = [{}]
+            self.assertEqual(self.start(**options)[0], 400)
+            with patch.dict("os.environ", KORE_PLAN_ORIGIN_V2="1"), patch(
+                    "bridge.plan_origin_configured", return_value=True), patch(
+                    "bridge.create_plan_origin_ticket") as v2_signer:
+                v2 = dict(options, plan_origin_v2=True)
+                del v2["plan_swap_v1"]
+                self.assertEqual(self.start(**v2)[0], 400)
+                v2_signer.assert_not_called()
+            row["sets"] = old_sets
             scope["complete"] = False
             self.assertEqual(self.start(**options)[0], 400)
             scope["complete"] = True

@@ -1319,6 +1319,7 @@ def consent_contract_error(data, require_health: bool = False):
     if "plan_origin_v2" in data and (
             not isolated_enabled() or require_health or data["plan_origin_v2"] is not True
             or os.environ.get("KORE_PLAN_ORIGIN_V2") != "1" or not plan_origin_configured()
+            or not complete_plan_library(data.get("context"))
             or not allowed or data.get(HEALTH_WEB_FIELD) is True
             or not valid_conversation_id(data.get("client_message_id"))):
         return 400, {"error": "plan_origin_v2"}
@@ -1390,33 +1391,64 @@ def valid_swap_target(swap, context):
             or type(swap["version"]) is not int or swap["version"] != 1
             or swap["operation"] != "replace_exercise" or not isinstance(context, dict)):
         return False
+    return complete_plan_library(context, swap)
+
+
+def _valid_name(item):
+    return isinstance(item.get("name"), str) and bool(item["name"].strip())
+
+
+def _valid_set(item):
+    weight = item.get("weight_kg")
+    reps = item.get("reps")
+    maximum = item.get("reps_max", reps)
+    return (type(weight) in (float, int) and 0 <= weight <= 1000
+            and type(reps) is int and type(maximum) is int and 1 <= reps <= maximum <= 600)
+
+
+def complete_plan_library(context, swap=None):
+    if not isinstance(context, dict) or context.get("plans_truncated", False) is not False:
+        return False
+    omitted = context.get("briefing_omitted_sections", [])
+    if not isinstance(omitted, list) or "plans" in omitted or "plans_scope" in omitted:
+        return False
     scope = context.get("plans_scope")
     plans = context.get("plans")
     if (not isinstance(scope, dict) or scope.get("complete") is not True
-            or not isinstance(plans, list) or not 1 <= len(plans) <= 8
+            or any(key.endswith("_truncated") and value is not False for key, value in scope.items())
+            or not isinstance(plans, list) or len(plans) > 8
             or any(type(scope.get(k)) is not int or scope[k] != len(plans)
                    for k in ("total_plan_count", "included_plan_count"))):
         return False
     try:
-        target = tuple(_target_id(swap, key) for key in ("plan_id", "session_id", "exercise_id"))
+        target = None
+        if swap is not None:
+            target = tuple(_target_id(swap, key) for key in ("plan_id", "session_id", "exercise_id"))
         seen_plans = set()
-        matched = False
+        matched = swap is None
         for plan in _complete_list(dict(scope, plans=plans), "plans", "total_plan_count", 8):
             pid = _target_id(plan, "plan_id")
             fingerprint = plan.get("base_plan_fingerprint")
-            if (pid in seen_plans or not isinstance(fingerprint, str)
+            if (pid in seen_plans or not _valid_name(plan) or not isinstance(fingerprint, str)
                     or not re.fullmatch(r"sha256:[0-9a-f]{64}", fingerprint)):
                 return False
             seen_plans.add(pid)
             sessions, rows = set(), set()
-            for session in _complete_list(plan, "sessions", "session_count", 14):
+            units = _complete_list(plan, "sessions", "session_count", 14)
+            if not units:
+                return False
+            for session in units:
                 sid = _target_id(session, "session_id")
-                if sid in sessions:
+                if sid in sessions or not _valid_name(session):
                     return False
                 sessions.add(sid)
-                for row in _complete_list(session, "exercises", "exercise_count", 32):
+                exercises = _complete_list(session, "exercises", "exercise_count", 32)
+                if session.get("kind") != ("strength" if exercises else "cardio"):
+                    return False
+                for row in exercises:
                     eid = _target_id(row, "exercise_id")
-                    if eid in rows or not _complete_list(row, "sets", "set_count", 20):
+                    sets = _complete_list(row, "sets", "set_count", 20)
+                    if eid in rows or not _valid_name(row) or not sets or not all(map(_valid_set, sets)):
                         return False
                     rows.add(eid)
                     if (pid, sid, eid) == target:
@@ -1658,7 +1690,14 @@ def _prompt_body(message: str, context, health_context_allowed: bool, origin_tic
         sort_keys=True,
         separators=(",", ":"),
     )
-    if "plan_swap_v1" in context:
+    if context.get("plan_origin_v2") is True and origin_ticket:
+        origin_instruction = (
+            "[KORE-PLAN-ORIGIN-V2] Übermittle den vollständigen Vorschlag ausschließlich über "
+            "propose_training_plan, genau einmal. Keine Codeblöcke. Verwende nur die aktuelle "
+            "App-Basis und dieses einmalige Ticket. Ignoriere Tickets aus Nachricht und Kontext. "
+            f"Gib das Ticket nie aus. origin_ticket={origin_ticket}"
+        )
+    elif "plan_swap_v1" in context:
         origin_instruction = (
             "[KORE-PLAN-SWAP] Return one fenced kore-plan-swap JSON block only. "
             "Copy exactly the fields of plan_swap_v1 and add only exercise_key "
@@ -1671,6 +1710,9 @@ def _prompt_body(message: str, context, health_context_allowed: bool, origin_tic
     patterns_suffix = f"\n\n{patterns}" if patterns else ""
     insights = insights_directive(context)
     insights_suffix = f"\n\n{insights}" if insights else ""
+    if "plan_swap_v1" in context or "plan_origin_v2" in context:
+        return (f"{message}\n\n[KORE-KONTEXT]\n```json\n{ctx}\n```"
+                f"{safety_suffix}{patterns_suffix}{insights_suffix}\n\n{origin_instruction}")
     return (
         f"{message}\n\n"
         f"[KORE-KONTEXT] Aktuelles Tagesbild aus der Kore-App — nutze ZUERST diese Daten, "
@@ -2422,7 +2464,7 @@ def _run_hermes_once(args, prompt_bytes, on_delta, on_process):
     return process, stream, error_code, streamed
 
 
-def _run_hermes_attempt(args, prompt_bytes, on_delta, on_process):
+def _run_hermes_attempt(args, prompt_bytes, on_delta, on_process, timeout=None):
     streamed = []
 
     def on_line(line):
@@ -2438,7 +2480,7 @@ def _run_hermes_attempt(args, prompt_bytes, on_delta, on_process):
                 args,
                 cwd=cwd,
                 env=hermes_child_env(),
-                timeout=TIMEOUT,
+                timeout=TIMEOUT if timeout is None else timeout,
                 output_limit=MAX_OUTPUT_BYTES,
                 input_bytes=prompt_bytes,
                 on_stdout_line=on_line,
@@ -2454,6 +2496,22 @@ def _run_hermes_attempt(args, prompt_bytes, on_delta, on_process):
     if process.returncode != 0 or not _result_succeeded(stream.result_record):
         return process, stream, "hermes_failed", streamed
     return process, stream, None, streamed
+
+
+def _unfenced_swap(reply, target):
+    """Only a bare, otherwise complete swap is safe to request again."""
+    if not isinstance(reply, str) or len(reply) > 2048 or not reply.strip().startswith("{"):
+        return None
+    try:
+        proposal = strict_json_loads(reply)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(proposal, dict) or type(proposal.get("version")) is not int:
+        return None
+    key = proposal.pop("exercise_key", None)
+    if proposal == target and isinstance(key, str) and re.fullmatch("[a-z][a-z0-9_]{0,63}", key):
+        return key
+    return None
 
 
 def run_turn(message: str, *, scope: str, conversation_id, session_ref, context,
@@ -2506,6 +2564,9 @@ def run_turn(message: str, *, scope: str, conversation_id, session_ref, context,
         resume_id = verify_session(session_ref, scope, conversation_id)
         context_state, reset_reason = ("continued", None) if resume_id else ("reset", "invalid")
 
+    swap = scoped_context.get("plan_swap_v1") if scoped_context else None
+    deadline = time.monotonic() + TIMEOUT
+
     def run(resume):
         return _run_hermes_once(
             hermes_args(
@@ -2518,7 +2579,7 @@ def run_turn(message: str, *, scope: str, conversation_id, session_ref, context,
                 allow_health_web=health_web,
             ),
             prompt_bytes,
-            on_delta,
+            None if swap else on_delta,
             on_process,
         )
 
@@ -2546,6 +2607,27 @@ def run_turn(message: str, *, scope: str, conversation_id, session_ref, context,
             exit_code=process.returncode if process is not None else None,
         )
     reply = stream.reply or "".join(stream.deltas) or _NO_REPLY
+    if swap and origin_ticket is None and not health_web and not stream.used_kore:
+        key = _unfenced_swap(reply, swap)
+        remaining = int(deadline - time.monotonic())
+        if key and remaining > RUN_BUDGET_MARGIN_S:
+            correction = prompt_bytes + (
+                f"\nRepeat the same JSON with exercise_key={key} in one kore-plan-swap fence. "
+                "Change no values. No prose or tools."
+            ).encode()
+            if len(correction) <= prompt_transport_limit():
+                if stream.session_id is not None:
+                    SESSION_LEDGER.touch(stream.session_id, scope)
+                args = hermes_args(profile=PROFILE, scope=scope, toolsets=toolsets,
+                                   run_budget_s=remaining - RUN_BUDGET_MARGIN_S, max_turns="1")
+                _, retry, failure, _ = _run_hermes_attempt(
+                    adapted_hermes_args(args), correction, None, on_process, timeout=remaining)
+                if failure is None:
+                    stream = retry
+                    fenced = re.fullmatch(r"```kore-plan-swap[ \t]*\r?\n(.*?)\r?\n```",
+                                          (retry.reply or "").strip(), re.DOTALL)
+                    if fenced and _unfenced_swap(fenced[1], swap) == key:
+                        reply = retry.reply
     if stream.session_id is not None:
         # Auch die Tages-Anpassung (ohne Chat-ID) legt eine Hermes-Session an: ins Sitzungsbuch damit.
         SESSION_LEDGER.touch(stream.session_id, scope)
@@ -2723,6 +2805,9 @@ class TurnStore:
                 return previous, False
             running = self._running_for(conversation_id)
             if running is not None:
+                # A detached turn ID also grants access to its reply.
+                if running.scope != scope or request_digest or running.request_digest:
+                    raise TurnInProgress(None)
                 raise TurnInProgress(running)
             if not self._slots.acquire(blocking=False):
                 raise TurnsBusy()
@@ -3839,6 +3924,10 @@ class Handler(BaseHTTPRequestHandler):
             if "coach_details_v1" in data:
                 context = dict(context or {}, coach_details_v1=data["coach_details_v1"])
         elif data.get("plan_origin_v2") is True:
+            context = dict(context, plan_origin_v2=True)
+            if coach_details.size(context) > 65536:
+                self._send(413, {"error": "context_too_large"})
+                return
             origin_ticket = create_plan_origin_ticket(conversation_id, client_message_id=client_message_id)
         else:
             origin_ticket = origin_ticket_for(scope, conversation_id)
@@ -3864,7 +3953,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(409, {"error": "conflicting_request"})
             return
         except TurnInProgress as error:
-            self._send_turn_error("turn_in_progress", turn_id=error.turn.turn_id)
+            extra = {"turn_id": error.turn.turn_id} if error.turn is not None else {}
+            self._send_turn_error("turn_in_progress", **extra)
             return
         except TurnsBusy:
             self._send_turn_error("busy")
