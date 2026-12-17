@@ -291,6 +291,7 @@ class TurnEndpointTests(unittest.TestCase):
             patcher = patch.object(bridge, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
+        self.workers = set()
         self.store = bridge.TurnStore()
         patcher = patch.object(bridge, "TURNS", self.store)
         patcher.start()
@@ -310,8 +311,15 @@ class TurnEndpointTests(unittest.TestCase):
             patcher = patch(target, side_effect=value)
             self.addCleanup(patcher.stop)
             patcher.start()
-        # Loese einen haengenden Fake beim Aufraeumen, damit kein Worker liegen bleibt.
-        self.addCleanup(fake.release.set)
+        # Vor dem Aufheben der Patches auch den letzten Journaleintrag abwarten.
+        def finish_workers():
+            fake.release.set()
+            deadline = time.monotonic() + 5
+            for worker in self.workers:
+                worker.join(max(0, deadline - time.monotonic()))
+            self.assertFalse(any(worker.is_alive() for worker in self.workers))
+
+        self.addCleanup(finish_workers)
         return fake
 
     def request(self, method, path, payload=None, headers=None, token=TEST_TOKEN):
@@ -339,7 +347,11 @@ class TurnEndpointTests(unittest.TestCase):
             "client_message_id": message_id or new_id(),
             **extra,
         }
-        return self.json_request("POST", "/coach", payload)
+        status, body = self.json_request("POST", "/coach", payload)
+        if status == 202:
+            name = f"kore-turn-{body['turn_id']}"
+            self.workers.update(t for t in threading.enumerate() if t.name == name)
+        return status, body
 
     def wait_finished(self, turn_id):
         wait_until(lambda: self.store.get(turn_id) is not None
@@ -1093,7 +1105,7 @@ class TurnEndpointTests(unittest.TestCase):
         self.assertEqual(fake.terminated, [fake.processes[0]])
         self.assertEqual(self.store.get(turn_id).pgid, fake.processes[0].pid)
         wait_until(lambda: len(fake.calls) == 1 and not any(
-            t.is_alive() for t in threading.enumerate() if t.name.startswith("kore-turn-")
+            t.is_alive() for t in self.workers
         ))
         _, body = self.sse(turn_id)
         events = self.sse_events(body)
@@ -1103,7 +1115,9 @@ class TurnEndpointTests(unittest.TestCase):
         self.assertEqual((get_code, result["status"], result["reply"]), (200, "cancelled", "Bisher"))
         self.assertEqual(result["error"]["code"], "cancelled")
         # Der Chat ist wieder frei.
-        self.assertEqual(self.start()[0], 202)
+        code, next_turn = self.start()
+        self.assertEqual(code, 202)
+        self.wait_finished(next_turn["turn_id"])
 
     def test_cancel_of_an_unknown_turn_is_404(self):
         code, payload = self.json_request("POST", f"/coach/turns/{new_id()}/cancel")
