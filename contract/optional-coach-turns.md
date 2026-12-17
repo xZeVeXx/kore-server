@@ -17,6 +17,21 @@ configuration. On `coach_isolated_v1: true`, start a fresh turn with only the
 skills toolset, no ticket, no session continuation and no returned session
 reference. Ordinary legacy requests retain their original toolsets.
 
+## Targeted deletion
+
+With `isolated_forget_v1`, the authenticated single-chat `POST /coach/forget`
+accepts an optional `isolated_requests` array alongside `conversation_id` and
+`sessions`. Supply 1–512 distinct lowercase client message UUIDs for that chat.
+Only this extended response includes `isolated_confirmed`. Require both true
+and zero failures. A historical, missing, expired, in-flight, incomplete or
+unverifiable mapping cannot confirm deletion. Neither can a missing chain.
+The ledger seals the mapping to the chat, request, scope and Hermes IDs using
+the bridge token. It stores neither raw phone UUIDs nor content. A token
+rotation invalidates targeted proofs. Scope cleanup remains available.
+A correction is tracked as a second session. Request IDs must be unique,
+including after a bridge restart. Do not retry a completed turn as a new one
+under the same ID. No isolated ID is a continuation token.
+
 ## Targeted details
 
 Additionally enable `KORE_COACH_DETAILS_V1=1` for `coach_details_v1`.

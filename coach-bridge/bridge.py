@@ -455,7 +455,7 @@ def capabilities_payload() -> dict:
     """Machine-readable contract so clients never infer a privacy boundary from deployment age."""
     capabilities = list(BRIDGE_CAPABILITIES)
     if isolated_enabled():
-        capabilities.append("coach_isolated_v1")
+        capabilities.extend(("coach_isolated_v1", "isolated_forget_v1"))
         if os.environ.get("KORE_COACH_DETAILS_V1") == "1":
             capabilities.append("coach_details_v1")
     if isolated_enabled() and os.environ.get("KORE_PLAN_SWAP_V1") == "1":
@@ -2175,6 +2175,17 @@ def _utc_stamp(moment: datetime) -> str:
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _isolated_tag(conversation_id, client_message_id):
+    # Domain separate from resumable session references. Never persist the phone's UUIDs.
+    if not TOKEN or not all(map(valid_conversation_id, (conversation_id, client_message_id))):
+        raise ValueError("invalid isolated binding")
+    return _session_signature("isolated-request", conversation_id, client_message_id)
+
+
+def _isolated_seal(tag, scope, sid, expected):
+    return _session_signature(f"isolated-{scope}-{expected}", tag, sid)
+
+
 class SessionLedger:
     """`bridge-sessions.json`: {"version": 1, "sessions": {"<Hermes-ID>": {"scope", "last_used"}}}.
 
@@ -2187,6 +2198,8 @@ class SessionLedger:
         self.path = os.path.join(state_dir, SESSION_LEDGER_FILE)
         self.max_entries = max_entries
         self._lock = threading.Lock()
+        self._isolated = {}  # Hermes-ID -> (request tag, expected session count, seal)
+        self._active = set()
         self._entries = None  # Hermes-ID -> (Scope, zuletzt benutzt)
 
     def _load_locked(self) -> dict:
@@ -2212,18 +2225,75 @@ class SessionLedger:
                 skipped += 1
                 continue
             entries[sid] = (scope, used)
+            proof = row.get("isolated")
+            if isinstance(proof, list) and len(proof) == 3:
+                tag, expected, seal = proof
+                if (TOKEN and isinstance(tag, str) and tag.isascii() and len(tag) == _SESSION_SIGNATURE_LENGTH
+                        and type(expected) is int and expected in (0, 1, 2)
+                        and seal == _isolated_seal(tag, scope, sid, expected)):
+                    self._isolated[sid] = tuple(proof)
         if skipped:
             journal_bridge_state("session-ledger-skipped", count=skipped)
         return entries
 
-    def _save_locked(self) -> None:
+    def _save_locked(self) -> bool:
         rows = {sid: {"scope": scope, "last_used": _utc_stamp(used)}
                 for sid, (scope, used) in self._entries.items()}
+        for sid, proof in self._isolated.items():
+            rows[sid]["isolated"] = proof
         try:
             _write_state_json(self.state_dir, SESSION_LEDGER_FILE,
                               {"version": SESSION_LEDGER_VERSION, "sessions": rows})
         except Exception as error:
             journal_bridge_state("session-ledger-write-failed", error=type(error).__name__)
+            return False
+        return True
+
+    def begin_isolated(self, tag):
+        # A buffered replay never reaches the worker. A second worker may not overwrite a prior proof.
+        with self._lock:
+            self._load_locked()
+            if tag in self._active or any(row[0] == tag for row in self._isolated.values()):
+                raise ValueError("duplicate isolated request")
+            self._active.add(tag)
+
+    def end_isolated(self, tag):
+        with self._lock:
+            self._active.discard(tag)
+
+    def record_isolated(self, tag, scope, ids, complete):
+        # Persist an incomplete proof before a correction, then seal both IDs together.
+        with self._lock:
+            entries = self._load_locked()
+            valid = list(dict.fromkeys(sid for sid in ids if valid_session_token(sid)))
+            owned = [sid for sid in valid if sid not in entries or self._isolated.get(sid, (None,))[0] == tag]
+            expected = len(owned) if complete and len(owned) == len(ids) else 0
+            now = datetime.now(timezone.utc).replace(microsecond=0)
+            for sid in owned:
+                entries[sid] = (scope, now)
+                self._isolated[sid] = (tag, expected, _isolated_seal(tag, scope, sid, expected))
+            self._trim_locked()
+            if not self._save_locked():
+                for sid in owned:
+                    if sid in entries:
+                        self._isolated[sid] = (tag, 0, _isolated_seal(tag, scope, sid, 0))
+
+    def isolated_groups(self, tags):
+        with self._lock:
+            entries = self._load_locked()
+            groups = {tag: [] for tag in tags if tag not in self._active}
+            for sid, (tag, expected, _) in self._isolated.items():
+                if tag in groups:
+                    groups[tag].append((sid, entries[sid][0], expected))
+            return groups, set(entries)
+
+    def _trim_locked(self):
+        excess = len(self._entries) - self.max_entries
+        if excess > 0:
+            for sid in sorted(self._entries, key=lambda key: self._entries[key][1])[:excess]:
+                del self._entries[sid]
+                self._isolated.pop(sid, None)
+            journal_bridge_state("session-ledger-full", dropped=excess)
 
     def touch(self, hermes_session_id, scope: str, now=None) -> None:
         """Traegt die Session ein oder setzt „zuletzt benutzt“ auf jetzt."""
@@ -2233,11 +2303,8 @@ class SessionLedger:
         with self._lock:
             entries = self._load_locked()
             entries[hermes_session_id] = (scope, moment)
-            excess = len(entries) - self.max_entries
-            if excess > 0:
-                for sid in sorted(entries, key=lambda key: entries[key][1])[:excess]:
-                    del entries[sid]
-                journal_bridge_state("session-ledger-full", dropped=excess)
+            self._isolated.pop(hermes_session_id, None)
+            self._trim_locked()
             self._save_locked()
 
     def remove(self, hermes_session_ids) -> None:
@@ -2247,6 +2314,7 @@ class SessionLedger:
             gone = [sid for sid in dict.fromkeys(hermes_session_ids) if sid in entries]
             for sid in gone:
                 del entries[sid]
+                self._isolated.pop(sid, None)
             if gone:
                 self._save_locked()
 
@@ -2595,7 +2663,7 @@ def _unfenced_swap(reply, target):
 
 def run_turn(message: str, *, scope: str, conversation_id, session_ref, context,
              origin_ticket, on_delta=None, max_turns: str = "6",
-             on_process=None, health_web: bool = False, isolated: bool = False) -> TurnOutcome:
+             on_process=None, health_web: bool = False, isolated: bool = False, isolated_tag=None) -> TurnOutcome:
     """Ein Coach-Turn ueber stream-json, fuer den synchronen Pfad und fuer Worker.
 
     - `origin_ticket` erzeugt der Aufrufer (`origin_ticket_for`); nur mit Ticket kommt `kore` in -t.
@@ -2674,7 +2742,11 @@ def run_turn(message: str, *, scope: str, conversation_id, session_ref, context,
         SESSION_LEDGER.remove((resume_id,))
         process, stream, error_code, streamed = run(None)
 
+    isolated_ids = [getattr(stream, "session_id", None)]
+    failure = None
     if error_code is not None:
+        if isolated_tag and isolated_ids[0]:
+            SESSION_LEDGER.record_isolated(isolated_tag, scope, isolated_ids, False)
         return TurnOutcome(
             reply=redact_plan_origin_ticket("".join(streamed), origin_ticket),
             used_kore=health and bool(scoped_context),
@@ -2695,19 +2767,25 @@ def run_turn(message: str, *, scope: str, conversation_id, session_ref, context,
                 "Change no values. No prose or tools."
             ).encode()
             if len(correction) <= prompt_transport_limit():
-                if stream.session_id is not None:
+                if isolated_tag:
+                    SESSION_LEDGER.record_isolated(isolated_tag, scope, isolated_ids, False)
+                elif stream.session_id is not None:
                     SESSION_LEDGER.touch(stream.session_id, scope)
                 args = hermes_args(profile=PROFILE, scope=scope, toolsets=toolsets,
                                    run_budget_s=remaining - RUN_BUDGET_MARGIN_S, max_turns="1")
                 _, retry, failure, _ = _run_hermes_attempt(
                     adapted_hermes_args(args), correction, None, on_process, timeout=remaining)
+                isolated_ids.append(getattr(retry, "session_id", None))
                 if failure is None:
                     stream = retry
                     fenced = re.fullmatch(r"```kore-plan-swap[ \t]*\r?\n(.*?)\r?\n```",
                                           (retry.reply or "").strip(), re.DOTALL)
                     if fenced and _unfenced_swap(fenced[1], swap) == key:
                         reply = retry.reply
-    if stream.session_id is not None:
+    if isolated_tag:
+        SESSION_LEDGER.record_isolated(isolated_tag, scope, isolated_ids,
+                                       failure is None)
+    elif stream.session_id is not None:
         # Auch die Tages-Anpassung (ohne Chat-ID) legt eine Hermes-Session an: ins Sitzungsbuch damit.
         SESSION_LEDGER.touch(stream.session_id, scope)
     session = None
@@ -3048,7 +3126,7 @@ class TurnStore:
             _terminate_process_group(process)
         return turn
 
-    def drop(self, *, conversation_id=None, scope=None) -> int:
+    def drop(self, *, conversation_id=None, scope=None, isolated_requests=None) -> int:
         """/coach/forget: laufende Turns der betroffenen Chats stoppen und alle ihre Puffer loeschen.
 
         `conversation_id` trifft einen Chat, sonst `scope` ("health" oder "all"). Ein offener
@@ -3061,7 +3139,9 @@ class TurnStore:
 
         def affected(turn) -> bool:
             if conversation_id is not None:
-                return turn.conversation_id == conversation_id
+                return (turn.conversation_id == conversation_id and
+                        (isolated_requests is None or
+                         (turn.request_digest and turn.client_message_id in isolated_requests)))
             return scope == "all" or turn.scope == scope
 
         processes = []
@@ -3166,9 +3246,19 @@ def _turn_worker(store: TurnStore, turn: Turn, *, message, context, session_ref,
                  health_web=False, isolated=False):
     """Ein Worker pro Turn. Die App-Verbindung spielt hier keine Rolle; beendet wird Hermes nur
     durch Stopp, Zeitlimit, Ausgabelimit oder den Aufraeum-Thread."""
+    tag = None
     try:
+        if isolated:
+            candidate = _isolated_tag(turn.conversation_id, turn.client_message_id)
+            with _SESSION_MAINTENANCE_LOCK:
+                if turn.status != "running":
+                    store.finish(turn, None)
+                    return
+                SESSION_LEDGER.begin_isolated(candidate)
+                tag = candidate
         outcome = run_turn(
             message,
+            **({"isolated_tag": tag} if tag else {}),
             scope=turn.scope,
             conversation_id=turn.conversation_id,
             session_ref=session_ref,
@@ -3186,6 +3276,9 @@ def _turn_worker(store: TurnStore, turn: Turn, *, message, context, session_ref,
     except Exception as error:
         store.finish(turn, None, failure_class=f"bridge_exception:{type(error).__name__}")
         return
+    finally:
+        if tag:
+            SESSION_LEDGER.end_isolated(tag)
     store.finish(turn, outcome)
 
 
@@ -3226,6 +3319,7 @@ RETENTION_INTERVAL_S = 24 * 3600
 SESSION_CLI_TIMEOUT_S = 60
 FORGET_BUDGET_S = 120
 MAX_FORGET_REFERENCES = 16
+MAX_ISOLATED_REQUESTS = 512
 MAX_SESSION_CHAIN = 32
 SESSION_LIST_LIMIT = 5_000
 # Ein Export enthaelt den ganzen Verlauf einer Session; er dient nur dem Lesen von Quelle und
@@ -3444,7 +3538,52 @@ def _forget_ledger_outcomes(outcomes: dict) -> None:
     SESSION_LEDGER.remove(sid for sid, result in outcomes.items() if result != "failed")
 
 
-def forget(*, conversation_id=None, sessions=None, scope=None, store=None) -> dict:
+def _forget_isolated(conversation_id, requests, deadline, counts, outcomes):
+    tags = [_isolated_tag(conversation_id, mid) for mid in requests]
+    groups, known = SESSION_LEDGER.isolated_groups(tags)
+    confirmed = True
+    for tag in tags:
+        rows = groups.get(tag, [])
+        if not rows or any(expected != len(rows) for _, _, expected in rows):
+            confirmed = False
+        for tip, _, _ in rows:
+            # Resolve before deleting. Never cross into another ledger entry.
+            chain = []
+            sid = tip
+            while sid and len(chain) < MAX_SESSION_CHAIN and time.monotonic() <= deadline:
+                if (not _HERMES_SESSION_ID_RE.fullmatch(sid) or sid in chain
+                        or (sid != tip and sid in known)):
+                    break
+                record = _session_record(sid)
+                if not isinstance(record, dict) or not record["source"]:
+                    break
+                if not chain:
+                    source = record["source"]
+                elif record["source"] != source or record["end_reason"] != "compression":
+                    break
+                chain.append(sid)
+                sid = record.get("parent_session_id")
+                if not isinstance(sid, str):
+                    break
+            if sid is not None or not chain:
+                counts["failed"] += 1
+                confirmed = False
+                continue
+            for member in reversed(chain):
+                if time.monotonic() > deadline:
+                    counts["failed"] += 1
+                    confirmed = False
+                    break
+                result = delete_hermes_session(member)
+                counts[result] += 1
+                outcomes[member] = result
+                if result != "deleted":
+                    confirmed = False
+                    break
+    return confirmed and counts["failed"] == 0
+
+
+def forget(*, conversation_id=None, sessions=None, scope=None, store=None, isolated_requests=None) -> dict:
     """POST /coach/forget. Entweder ein Chat (`conversation_id` + signierte Referenzen) oder ein
     Scope ("health" | "all"). Zuerst stoppen die laufenden Turns der betroffenen Chats und ihre
     Puffer verschwinden, dann loescht die Bridge die Hermes-Sessions.
@@ -3496,7 +3635,11 @@ def forget(*, conversation_id=None, sessions=None, scope=None, store=None) -> di
                 _forget_ledger_outcomes(outcomes)
         return counts
 
-    store.drop(conversation_id=conversation_id)
+    if isolated_requests and not any(
+            verify_session(ref, ref.partition(":")[0], conversation_id) for ref in sessions or ()):
+        store.drop(conversation_id=conversation_id, isolated_requests=set(isolated_requests))
+    else:
+        store.drop(conversation_id=conversation_id)
     with _SESSION_MAINTENANCE_LOCK:
         try:
             for ref in dict.fromkeys(sessions or ()):
@@ -3512,6 +3655,9 @@ def forget(*, conversation_id=None, sessions=None, scope=None, store=None) -> di
                 ref_outcomes = {}
                 forget_session_chain(hermes_session_id, ref_scope, counts, ref_outcomes)
                 outcomes.update(ref_outcomes)
+            if isolated_requests:
+                counts["isolated_confirmed"] = _forget_isolated(
+                    conversation_id, isolated_requests, deadline, counts, outcomes)
         finally:
             _forget_ledger_outcomes(outcomes)
     return counts
@@ -3586,6 +3732,12 @@ def forget_request_error(data):
         if data["scope"] not in FORGET_SCOPES:
             return 400, {"error": "scope muss health oder all sein"}
         return None
+    if "isolated_requests" in keys:
+        ids = data["isolated_requests"]
+        if (not isinstance(ids, list) or not 1 <= len(ids) <= MAX_ISOLATED_REQUESTS
+                or not all(map(valid_conversation_id, ids)) or len(set(ids)) != len(ids)):
+            return 400, {"error": "invalid isolated_requests"}
+        keys.remove("isolated_requests")
     if keys != {"conversation_id", "sessions"}:
         return 400, {"error": "erwartet {scope} oder {conversation_id, sessions}"}
     if not valid_conversation_id(data["conversation_id"]):
@@ -4156,6 +4308,7 @@ class Handler(BaseHTTPRequestHandler):
                 result = forget(
                     conversation_id=data.get("conversation_id"),
                     sessions=data.get("sessions"),
+                    **({"isolated_requests": data["isolated_requests"]} if "isolated_requests" in data else {}),
                     scope=data.get("scope"),
                 )
                 try:
