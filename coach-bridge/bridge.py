@@ -2229,7 +2229,7 @@ class SessionLedger:
         self.max_entries = max_entries
         self._lock = threading.Lock()
         self._isolated = {}  # Hermes-ID -> (request tag, expected session count, seal)
-        self._active = set()
+        self._active = {}  # isolated request tag -> scope
         self._entries = None  # Hermes-ID -> (Scope, zuletzt benutzt)
 
     def _load_locked(self) -> dict:
@@ -2279,17 +2279,21 @@ class SessionLedger:
             return False
         return True
 
-    def begin_isolated(self, tag):
+    def begin_isolated(self, tag, scope):
         # A buffered replay never reaches the worker. A second worker may not overwrite a prior proof.
         with self._lock:
             self._load_locked()
             if tag in self._active or any(row[0] == tag for row in self._isolated.values()):
                 raise ValueError("duplicate isolated request")
-            self._active.add(tag)
+            self._active[tag] = scope
 
     def end_isolated(self, tag):
         with self._lock:
-            self._active.discard(tag)
+            self._active.pop(tag, None)
+
+    def active_isolated_count(self, scopes):
+        with self._lock:
+            return sum(scope in scopes for scope in self._active.values())
 
     def record_isolated(self, tag, scope, ids, complete):
         # Persist an incomplete proof before a correction, then seal both IDs together.
@@ -3284,7 +3288,7 @@ def _turn_worker(store: TurnStore, turn: Turn, *, message, context, session_ref,
                 if turn.status != "running":
                     store.finish(turn, None)
                     return
-                SESSION_LEDGER.begin_isolated(candidate)
+                SESSION_LEDGER.begin_isolated(candidate, turn.scope)
                 tag = candidate
         outcome = run_turn(
             message,
@@ -3635,6 +3639,10 @@ def forget(*, conversation_id=None, sessions=None, scope=None, store=None, isola
         store.drop(scope=scope)
         with _SESSION_MAINTENANCE_LOCK:
             try:
+                # drop() cancels processes but workers may still publish sessions. New isolated
+                # workers cannot register under the maintenance lock. Never confirm this snapshot
+                # while a matching worker may still write to the ledger.
+                counts["failed"] += SESSION_LEDGER.active_isolated_count(FORGET_SCOPES[scope])
                 for kore_scope in FORGET_SCOPES[scope]:
                     for sid in SESSION_LEDGER.session_ids(kore_scope):
                         if sid in outcomes:

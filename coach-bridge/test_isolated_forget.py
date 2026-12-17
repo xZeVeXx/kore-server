@@ -1,11 +1,12 @@
 """Isolated turns are deletable by recorded request, never resumable by ID."""
 import json
+import threading
 import uuid
 from pathlib import Path
 from unittest.mock import patch
 
 import bridge
-from test_forget import ForgetTestCase, CONVERSATION, OTHER_CONVERSATION, TIP, MIDDLE, ROOT, session
+from test_forget import FakeSessionsCLI, ForgetTestCase, CONVERSATION, OTHER_CONVERSATION, TIP, MIDDLE, ROOT, session
 from test_runner_stream_json import hermes_process, hermes_sequence, reply_stream
 
 
@@ -90,12 +91,57 @@ class IsolatedForgetTests(ForgetTestCase):
             self.assertFalse(self.forget()["isolated_confirmed"])
             self.assertEqual(set(cli.sessions), {TIP, ROOT})
 
+    def _check_scope_during_worker(self, worker_scope, forget_scope):
+        ready, resume = threading.Event(), threading.Event()
+        turn, _ = self.store.create(CONVERSATION, self.mid, worker_scope, request_digest=b"test")
+        record = self.ledger.record_isolated
+
+        def delayed_record(*args):
+            ready.set()
+            if not resume.wait(10):
+                raise TimeoutError("test worker timed out")
+            record(*args)
+
+        worker = threading.Thread(target=bridge._turn_worker, args=(self.store, turn),
+                                  kwargs=dict(message="test", context={}, session_ref=None,
+                                              origin_ticket=None, isolated=True))
+        cli = FakeSessionsCLI({TIP: session("oneshot")})
+        with patch.object(self.ledger, "record_isolated", side_effect=delayed_record), patch(
+                "bridge._run_process_bounded", side_effect=hermes_process(reply_stream(session_id=TIP))) as run:
+            worker.start()
+            try:
+                self.assertTrue(ready.wait(5))
+                run.side_effect = cli
+                # Gateway sessions are not listed by legacy Kore source.
+                response = bridge.forget(scope=forget_scope, store=self.store)
+                affected = forget_scope == "all" or worker_scope == forget_scope
+                self.assertEqual(response["failed"], int(affected))
+                self.assertIn(TIP, cli.sessions)
+                self.assertEqual(turn.status, "cancelled" if affected else "running")
+            finally:
+                resume.set()
+                worker.join(5)
+            self.assertFalse(worker.is_alive())
+            self.assertIn(TIP, self.ledger.session_ids(worker_scope))
+            self.assertEqual(bridge.forget(scope="all", store=self.store),
+                             dict(deleted=1, failed=0, not_found=0))
+            self.assertNotIn(TIP, cli.sessions)
+
+    def test_health_revoke_during_health_worker_is_unconfirmed(self):
+        self._check_scope_during_worker("health", "health")
+
+    def test_all_forget_during_general_worker_is_unconfirmed(self):
+        self._check_scope_during_worker("general", "all")
+
+    def test_health_revoke_ignores_general_worker(self):
+        self._check_scope_during_worker("general", "health")
+
     def test_parallel_incomplete_and_duplicate_workers(self):
-        self.ledger.begin_isolated(self.tag)
+        self.ledger.begin_isolated(self.tag, "health")
         self.ledger.record_isolated(self.tag, "health", [TIP], False)
         cli = self.use_cli({TIP: session("oneshot")})
         with self.assertRaises(ValueError):
-            self.ledger.begin_isolated(self.tag)
+            self.ledger.begin_isolated(self.tag, "health")
         self.assertFalse(self.forget()["isolated_confirmed"])
         self.assertEqual(cli.calls, [])
         self.ledger.end_isolated(self.tag)
