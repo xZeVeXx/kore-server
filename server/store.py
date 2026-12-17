@@ -22,6 +22,7 @@ from plan_contract import (
 
 
 MAX_PENDING_PLANS_PER_PRINCIPAL = 4
+V2_SLOT_MIN_AGE_SECONDS = 7 * 86400
 _INSTANCE_IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$")
 WorkoutUpdateMode = Literal["replace", "preserve", "replace_local"]
 # Snapshot v2 (contract/snapshot-v2.md): a snapshot without one of these lists keeps the stored
@@ -105,6 +106,7 @@ class KoreStore:
         instance_id: str,
         principal: str,
         legacy_owner_confirmation: str | None = None,
+        release_old_v2_slots: bool = False,
     ) -> None:
         self.db_path = _validated_db_path(db_path)
         self.instance_id = _validated_identifier(
@@ -116,6 +118,7 @@ class KoreStore:
             name="KORE_PLAN_ORIGIN_PRINCIPAL",
         )
         self.legacy_owner_confirmation = legacy_owner_confirmation
+        self.release_old_v2_slots = release_old_v2_slots
 
     @property
     def expected_legacy_owner_confirmation(self) -> str:
@@ -477,6 +480,18 @@ class KoreStore:
                     "AND CASE WHEN client_message_id IS NULL THEN 1 ELSE 2 END = ?",
                     (origin.principal, origin.version),
                 ).fetchone()[0]
+                if (pending_count == MAX_PENDING_PLANS_PER_PRINCIPAL
+                        and origin.version == 2 and self.release_old_v2_slots):
+                    # Only a successfully committed new proposal displaces an old
+                    # one. Preserve the payload, replay binding and late ack path.
+                    released = db.execute(
+                        "UPDATE plan SET status = 'expired' WHERE id = ("
+                        "SELECT id FROM plan WHERE status = 'pending' AND origin_principal = ? "
+                        "AND client_message_id IS NOT NULL AND created_at <= ? "
+                        "ORDER BY created_at, id LIMIT 1)",
+                        (origin.principal, time.time() - V2_SLOT_MIN_AGE_SECONDS),
+                    )
+                    pending_count -= released.rowcount
                 if pending_count >= MAX_PENDING_PLANS_PER_PRINCIPAL:
                     raise PendingPlanLimitError(
                         "acknowledge an existing pending plan before proposing another"
@@ -563,19 +578,21 @@ class KoreStore:
             db.execute("BEGIN IMMEDIATE")
             self._verify_owner(db)
             row = db.execute(
-                "SELECT status FROM plan WHERE id = ? AND origin_principal = ?",
+                "SELECT status, client_message_id FROM plan WHERE id = ? AND origin_principal = ?",
                 (plan_id, principal),
             ).fetchone()
             if row is None:
                 return False
             if row["status"] == status:
                 return True
-            if row["status"] != "pending":
+            if row["status"] != "pending" and not (
+                row["status"] == "expired" and row["client_message_id"] is not None
+            ):
                 return False
             result = db.execute(
                 "UPDATE plan SET status = ?, acked_at = ? "
-                "WHERE id = ? AND status = 'pending' AND origin_principal = ?",
-                (status, time.time(), plan_id, principal),
+                "WHERE id = ? AND status = ? AND origin_principal = ?",
+                (status, time.time(), plan_id, row["status"], principal),
             )
         return result.rowcount == 1
 
@@ -597,6 +614,7 @@ def _store_from_environment(environment: Mapping[str, str]) -> KoreStore:
             environment,
             "KORE_PLAN_ORIGIN_PRINCIPAL",
         ),
+        release_old_v2_slots=environment.get("KORE_PLAN_ORIGIN_V2") == "1",
         legacy_owner_confirmation=environment.get(
             "KORE_LEGACY_DB_OWNER_CONFIRMATION"
         ),

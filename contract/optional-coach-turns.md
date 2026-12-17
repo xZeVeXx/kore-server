@@ -78,6 +78,20 @@ supported exercise fields and an origin object containing `version: 2`,
 through the existing path. Disable issuance first, drain existing v2 proposals
 through the v2 endpoint, then roll back. An old binary cannot filter v2 rows.
 
+## Recovering an occupied v2 slot
+
+In the enabled v2 MCP process only, when all four v2 slots are full, a new
+proposal can displace the oldest pending v2 proposal after seven days from
+creation. The server cannot tell whether a phone lost its local binding.
+Reading the inbox does not change this period or release slots. With no
+pressure, the original proposal stays pending. Under pressure exactly one
+eligible proposal becomes `expired` in the same transaction as the new insert.
+This status only removes the proposal from the pending list. No content is
+deleted, no decision is inferred and no acknowledgement is recorded.
+The original request remains protected against replay. A late explicit
+acknowledgement can still complete, including after issuance is disabled.
+V1 proposals never expire under this rule.
+
 ## Staged activation
 
 1. Keep all opt-ins off. Test the matching bridge, repository profile template,

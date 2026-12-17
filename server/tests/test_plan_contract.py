@@ -967,6 +967,63 @@ class StorePlanContractTests(unittest.TestCase):
                 self.store.add_plan(strength_plan(), origin(version))
             self.assertEqual(len(self.store.pending_plans("private-main", version=version)), 4)
 
+    def test_v2_releases_only_one_old_slot_under_pressure_without_ack_or_content_change(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+        from store import _store_from_environment, PendingPlanLimitError, OriginReplayError
+
+        owner = "private-main"
+        enabled = _store_from_environment({
+            "KORE_DB_PATH": str(self.db_path), "KORE_INSTANCE_ID": "main-test",
+            "KORE_PLAN_ORIGIN_PRINCIPAL": owner, "KORE_PLAN_ORIGIN_V2": "1",
+        })
+        def v2():
+            return replace(self.origin(), version=2, client_message_id=str(uuid.uuid4()))
+
+        def stored(pid):
+            with sqlite3.connect(self.db_path) as db:
+                return db.execute("SELECT data, status, acked_at FROM plan WHERE id=?", (pid,)).fetchone()
+
+        initial = 1800000000
+        first = v2()
+        with patch("store.time.time", return_value=initial):
+            legacy = [enabled.add_plan(strength_plan(), self.origin()) for _ in range(4)]
+            oldest = enabled.add_plan(strength_plan(), first)
+        before = stored(oldest)
+        with patch("store.time.time", return_value=initial + 1):
+            rest = [enabled.add_plan(strength_plan(), v2()) for _ in range(3)]
+        expires = initial + 7 * 86400
+        with patch("store.time.time", return_value=expires - 1), self.assertRaises(PendingPlanLimitError):
+            enabled.add_plan(strength_plan(), v2())
+        with patch("store.time.time", return_value=expires):
+            with self.assertRaises(PendingPlanLimitError):
+                self.store.add_plan(strength_plan(), v2())
+            with self.assertRaises(PendingPlanLimitError):
+                enabled.add_plan(strength_plan(), self.origin())
+            self.assertEqual(len(enabled.pending_plans(owner, version=2)), 4)
+            self.assertEqual(stored(oldest), before)
+            # A failed insert must not cost an existing proposal its slot.
+            with patch("store.uuid.uuid4", return_value=uuid.UUID(oldest)), self.assertRaises(
+                    sqlite3.IntegrityError):
+                enabled.add_plan(strength_plan(), v2())
+            self.assertEqual(stored(oldest), before)
+            fresh = enabled.add_plan(strength_plan(), v2())
+            self.assertEqual(stored(oldest), (before[0], "expired", None))
+            self.assertEqual({row["plan_id"] for row in enabled.pending_plans(owner, version=2)},
+                             {*rest, fresh})
+            self.assertEqual({row["plan_id"] for row in enabled.pending_plans(owner)}, set(legacy))
+            with self.assertRaises(PendingPlanLimitError):
+                enabled.add_plan(strength_plan(), v2())
+            with self.assertRaises(OriginReplayError):
+                enabled.add_plan(strength_plan(), replace(first, nonce=self.origin().nonce))
+            self.assertTrue(self.store.ack_plan(oldest, True, owner))
+            self.assertTrue(enabled.ack_plan(oldest, True, owner))
+            self.assertFalse(enabled.ack_plan(oldest, False, owner))
+            self.assertEqual(stored(oldest), (before[0], "accepted", expires))
+        with patch("store.time.time", return_value=expires + 1):
+            enabled.add_plan(strength_plan(), v2())
+            self.assertEqual(sum(stored(pid)[1] == "expired" for pid in rest), 1)
+
     def test_v2_origin_per_request(self):
         from origin_ticket import issue_origin_ticket, verify_origin_ticket, OriginTicketPolicy
         from store import OriginReplayError
