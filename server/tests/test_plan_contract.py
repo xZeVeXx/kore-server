@@ -972,9 +972,12 @@ class StorePlanContractTests(unittest.TestCase):
         from store import OriginReplayError
         secret = secrets.token_bytes(48)
         policy = OriginTicketPolicy("private-main")
-        def signed(message):
+        def signed(message, update=True):
             ticket = issue_origin_ticket(secret=secret, principal=policy.principal,
                                          conversation_id=CONVERSATION_ID, client_message_id=message,
+                                         template_target=dict(plan_id=plan["replaces_plan_id"],
+                                                              base_plan_fingerprint=plan["base_plan_fingerprint"])
+                                         if update else None,
                                          issued_at=100, expires_at=200, nonce=secrets.token_urlsafe(24))
             return verify_origin_ticket(ticket, policy=policy, secret=secret, now=150)
 
@@ -984,7 +987,14 @@ class StorePlanContractTests(unittest.TestCase):
             signed("AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA")
         with self.assertRaises(ValueError):
             self.store.add_plan(dict(plan, client_message_id=a), signed(b))
-        ids = [self.store.add_plan(plan, signed(mid)) for mid in (b, a)]
+        with self.assertRaises(ValueError):
+            self.store.add_plan(plan, signed(b, update=False))
+        proof = signed(b)
+        for wrong in (strength_plan(), dict(plan, replaces_plan_id=str(uuid.uuid4())),
+                      dict(plan, base_plan_fingerprint="sha256:" + "b"*64)):
+            with self.assertRaises(ValueError):
+                self.store.add_plan(wrong, proof)
+        ids = [self.store.add_plan(plan, proof), self.store.add_plan(plan, signed(a))]
         self.store.add_plan(plan, self.origin())
         store = KoreStore(self.db_path, instance_id="main-test", principal=policy.principal)
         store.init()

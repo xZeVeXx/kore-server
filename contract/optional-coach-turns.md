@@ -40,6 +40,15 @@ single fenced `kore-plan-swap` answer copies those six fields and adds
 `client_message_id` and `exercise_key`. The app checks the selected target,
 catalog, current state, permitted changes and user confirmation locally.
 
+## Selected template
+
+For a health turn with either `coach_isolated_v1: true` or `plan_origin_v2: true`,
+send `context.coach_template_target_v1` with exactly `plan_id` (canonical lowercase
+UUID) and `base_plan_fingerprint` (lowercase sha256). Both must match the same
+entry in a complete library. Never mix with details, swaps or web search.
+The v2 ticket binds this pair. Without a target a v2 ticket permits only a new
+plan. The app must still validate the local basis, returned plan and user consent.
+
 ## Remote full proposal
 
 Only enable `KORE_PLAN_ORIGIN_V2=1` after provisioning a proposal-only MCP

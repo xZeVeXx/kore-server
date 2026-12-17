@@ -397,7 +397,7 @@ def plan_origin_configured() -> bool:
     )
 
 
-def create_plan_origin_ticket(conversation_id: str, *, client_message_id=None) -> str:
+def create_plan_origin_ticket(conversation_id: str, *, client_message_id=None, template_target=None) -> str:
     """Sign a short-lived ticket; replay prevention is enforced by the MCP plan store."""
     if not valid_conversation_id(conversation_id):
         raise ValueError("conversation_id must be a canonical lowercase RFC 4122 UUID")
@@ -416,6 +416,10 @@ def create_plan_origin_ticket(conversation_id: str, *, client_message_id=None) -
         if not valid_conversation_id(client_message_id):
             raise ValueError("invalid origin request")
         payload.update(version=2, client_message_id=client_message_id)
+    if template_target is not None:
+        if client_message_id is None or not valid_template_target(template_target):
+            raise ValueError("invalid template target")
+        payload["template_target"] = template_target
     canonical_json = json.dumps(
         payload,
         ensure_ascii=True,
@@ -1305,6 +1309,8 @@ def consent_contract_error(data, require_health: bool = False):
     allowed = data["health_context_allowed"]
     if require_health and not allowed:
         return 403, {"error": "Health-Kontext ist nicht freigegeben"}
+    if "coach_template_target_v1" in data:
+        return 400, {"error": "coach_template_target_v1"}
     if "coach_details_v1" in data and (
             not allowed or data.get("coach_isolated_v1") is not True
             or os.environ.get("KORE_COACH_DETAILS_V1") != "1" or "plan_swap_v1" in data
@@ -1332,6 +1338,11 @@ def consent_contract_error(data, require_health: bool = False):
         if "context" in data and not isinstance(data["context"], dict):
             return 400, {"error": "Health-Kontext muss ein JSON-Objekt sein"}
         context = data.get("context", {})
+        if "coach_template_target_v1" in context and (
+                "plan_swap_v1" in data or "coach_details_v1" in data
+                or (data.get("plan_origin_v2") is not True and (
+                    data.get("coach_isolated_v1") is not True or not complete_plan_library(context)))):
+            return 400, {"error": "coach_template_target_v1"}
         if {"plan_swap_v1", "coach_details_v1", "coach_isolated_v1", "plan_origin_v2"} & context.keys():
             return 400, {"error": "reserved_context_field"}
         if any(key in data for key in ("coach_isolated_v1", "plan_swap_v1", "plan_origin_v2")):
@@ -1401,13 +1412,24 @@ def _valid_name(item):
 def _valid_set(item):
     weight = item.get("weight_kg")
     reps = item.get("reps")
-    maximum = item.get("reps_max", reps)
+    maximum = item.get("reps_max")
     return (type(weight) in (float, int) and 0 <= weight <= 1000
-            and type(reps) is int and type(maximum) is int and 1 <= reps <= maximum <= 600)
+            and type(reps) is int and 1 <= reps <= 600
+            and ("reps_max" not in item or type(maximum) is int and reps < maximum <= 600))
+
+
+def valid_template_target(value):
+    return (isinstance(value, dict) and set(value) == {"plan_id", "base_plan_fingerprint"}
+            and valid_conversation_id(value["plan_id"])
+            and isinstance(value["base_plan_fingerprint"], str)
+            and re.fullmatch(r"sha256:[0-9a-f]{64}", value["base_plan_fingerprint"]) is not None)
 
 
 def complete_plan_library(context, swap=None):
     if not isinstance(context, dict) or context.get("plans_truncated", False) is not False:
+        return False
+    template = context.get("coach_template_target_v1")
+    if "coach_template_target_v1" in context and (swap is not None or not valid_template_target(template)):
         return False
     omitted = context.get("briefing_omitted_sections", [])
     if not isinstance(omitted, list) or "plans" in omitted or "plans_scope" in omitted:
@@ -1425,13 +1447,15 @@ def complete_plan_library(context, swap=None):
         if swap is not None:
             target = tuple(_target_id(swap, key) for key in ("plan_id", "session_id", "exercise_id"))
         seen_plans = set()
-        matched = swap is None
+        matched = swap is None and template is None
         for plan in _complete_list(dict(scope, plans=plans), "plans", "total_plan_count", 8):
             pid = _target_id(plan, "plan_id")
             fingerprint = plan.get("base_plan_fingerprint")
             if (pid in seen_plans or not _valid_name(plan) or not isinstance(fingerprint, str)
                     or not re.fullmatch(r"sha256:[0-9a-f]{64}", fingerprint)):
                 return False
+            if template and template["plan_id"] == pid:
+                matched = fingerprint == template["base_plan_fingerprint"]
             seen_plans.add(pid)
             sessions, rows = set(), set()
             units = _complete_list(plan, "sessions", "session_count", 14)
@@ -1704,13 +1728,28 @@ def _prompt_body(message: str, context, health_context_allowed: bool, origin_tic
             "for the replacement catalog entry. If uncertain, ask for clarification. "
             "No full plan and no tool calls."
         )
+    template = context.get("coach_template_target_v1")
+    if template:
+        if not origin_ticket:
+            origin_instruction = (
+                "Gib ausschließlich einen vollständigen kore-plan-Codeblock aus. Keine Werkzeuge."
+            )
+        origin_instruction += (
+            "\n[KORE-TEMPLATE-TARGET] Bearbeite ausschließlich die ausgewählte Vorlage. "
+            f"Übernimm replaces_plan_id={template['plan_id']} und "
+            f"base_plan_fingerprint={template['base_plan_fingerprint']} unverändert. "
+            "Übernimm replaces_plan aus dem zugehörigen Namen und beide Löschlisten. "
+            "Keine Neuanlage und kein anderes Ziel, auch bei abweichendem Freitext."
+        )
+    elif context.get("plan_origin_v2") is True:
+        origin_instruction += "\nNur Neuanlage. Keine bestehende Vorlage ersetzen."
     safety = momentum_safety_directive(context)
     safety_suffix = f"\n\n{safety}" if safety else ""
     patterns = patterns_directive(context)
     patterns_suffix = f"\n\n{patterns}" if patterns else ""
     insights = insights_directive(context)
     insights_suffix = f"\n\n{insights}" if insights else ""
-    if "plan_swap_v1" in context or "plan_origin_v2" in context:
+    if template or "plan_swap_v1" in context or "plan_origin_v2" in context:
         return (f"{message}\n\n[KORE-KONTEXT]\n```json\n{ctx}\n```"
                 f"{safety_suffix}{patterns_suffix}{insights_suffix}\n\n{origin_instruction}")
     return (
@@ -3928,7 +3967,9 @@ class Handler(BaseHTTPRequestHandler):
             if coach_details.size(context) > 65536:
                 self._send(413, {"error": "context_too_large"})
                 return
-            origin_ticket = create_plan_origin_ticket(conversation_id, client_message_id=client_message_id)
+            origin_ticket = create_plan_origin_ticket(
+                conversation_id, client_message_id=client_message_id,
+                template_target=context.get("coach_template_target_v1"))
         else:
             origin_ticket = origin_ticket_for(scope, conversation_id)
         try:

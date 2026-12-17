@@ -68,6 +68,8 @@ class VerifiedOrigin:
     issued_at: int
     expires_at: int
     client_message_id: Optional[str] = None
+    template_plan_id: Optional[str] = None
+    base_plan_fingerprint: Optional[str] = None
 
 
 def secret_from_env(name: str = "KORE_PLAN_ORIGIN_SECRET") -> bytes:
@@ -108,6 +110,7 @@ def issue_origin_ticket(
     issued_at: int,
     expires_at: int,
     client_message_id: Optional[str] = None,
+    template_target: Optional[dict[str, str]] = None,
 ) -> str:
     """Create the canonical ticket that CoachBridge must attach to its tool call."""
     _validate_secret(secret)
@@ -121,6 +124,8 @@ def issue_origin_ticket(
     }
     if client_message_id is not None:
         claims.update(version=2, client_message_id=client_message_id)
+    if template_target is not None:
+        claims["template_target"] = template_target
     origin = _parse_claims(claims)
     if origin.expires_at <= origin.issued_at:
         raise ValueError("origin ticket expiry must be after issue time")
@@ -198,6 +203,15 @@ def _parse_claims(claims: Mapping[str, Any]) -> VerifiedOrigin:
     if type(version) is not int or version not in (1, 2):
         raise InvalidOriginTicket("unknown origin ticket version")
     fields = _CLAIM_KEYS if version == 1 else _CLAIM_KEYS | {"client_message_id"}
+    template = {}
+    if version == 2 and "template_target" in claims:
+        fields = fields | {"template_target"}
+        template = claims["template_target"]
+        if (not isinstance(template, dict) or set(template) != {"plan_id", "base_plan_fingerprint"}
+                or not isinstance(template["base_plan_fingerprint"], str)
+                or not re.fullmatch(r"sha256:[0-9a-f]{64}", template["base_plan_fingerprint"])):
+            raise InvalidOriginTicket("invalid template target")
+        _canonical_id(template["plan_id"])
     if set(claims) != fields:
         raise InvalidOriginTicket("unexpected origin fields")
     if version == 2:
@@ -221,6 +235,8 @@ def _parse_claims(claims: Mapping[str, Any]) -> VerifiedOrigin:
     return VerifiedOrigin(
         version=version,
         client_message_id=claims.get("client_message_id"),
+        template_plan_id=template.get("plan_id"),
+        base_plan_fingerprint=template.get("base_plan_fingerprint"),
         conversation_id=conversation_id,
         principal=principal,
         nonce=nonce,

@@ -390,6 +390,7 @@ class TurnEndpointTests(unittest.TestCase):
         self.assertIn("[KORE-PLAN-ORIGIN-V2]", profile)
         self.assertIn("[KORE-PLAN-SWAP]", profile)
         example = profile.split("```kore-plan-swap\n")[1].split("```")[0]
+        self.assertEqual(bridge.strict_json_loads(example)["exercise_key"], "barbell_row")
         self.assertEqual(set(bridge.strict_json_loads(example)), {
             "version", "operation", "plan_id", "session_id", "exercise_id",
             "base_plan_fingerprint", "client_message_id", "exercise_key"})
@@ -502,7 +503,8 @@ class TurnEndpointTests(unittest.TestCase):
             self.assertEqual(run.call_count, 2)
             self.assertLessEqual(run.call_args.kwargs["timeout"], bridge.TIMEOUT)
 
-    def test_swap_only_accepts_a_bound_complete_target_without_ticket_or_web(self):
+    @staticmethod
+    def _plan_projection():
         from pathlib import Path
         plan = json.loads((Path(__file__).parents[1] / "contract/synthetic-plan.json").read_text())
         plan["plan_id"] = plan.pop("replaces_plan_id")
@@ -511,6 +513,63 @@ class TurnEndpointTests(unittest.TestCase):
             session["exercise_count"] = len(session["exercises"])
             for row in session["exercises"]:
                 row["set_count"] = len(row["sets"])
+        return plan
+
+    def test_template_binding_on_both_routes(self):
+        import sys
+        from pathlib import Path
+        plan = self._plan_projection()
+        plan["plan_id"] = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"
+        target = dict(plan_id=plan["plan_id"].lower(), base_plan_fingerprint=plan["base_plan_fingerprint"])
+        scope = dict(complete=True, total_plan_count=1, included_plan_count=1)
+        context = dict(plans_scope=scope, plans=[plan], coach_template_target_v1=target)
+        options = dict(health_context_allowed=True, consent_scope_version=bridge.CONSENT_SCOPE_VERSION)
+        with patch.dict("os.environ", KORE_PLAN_ORIGIN_V2="1", KORE_COACH_ISOLATED_V1="1"), patch(
+                "bridge.PLAN_ORIGIN_SECRET", "s"*48), patch(
+                "bridge.PLAN_ORIGIN_PRINCIPAL", "private-test"), patch(
+                "bridge.start_turn_worker") as worker:
+            self.assertEqual(self.start(**options, context=context)[0], 400)
+            self.assertEqual(self.start(**options, coach_template_target_v1=target)[0], 400)
+            for mode in ("plan_origin_v2", "coach_isolated_v1"):
+                request = {mode: True, **options}
+                with patch("bridge.create_plan_origin_ticket") as signer:
+                    for invalid in (None, {}, dict(target, plan_id=new_id()), dict(target, extra=True),
+                                    dict(target, plan_id=plan["plan_id"]),
+                                    dict(target, base_plan_fingerprint="sha256:" + "b"*64)):
+                        bad = dict(context, coach_template_target_v1=invalid)
+                        self.assertEqual(self.start(**request, context=bad)[0], 400)
+                    for bad in (dict(context, plans_truncated=True),
+                                dict(context, plans_scope=dict(scope, complete=False)),
+                                dict(context, plans=[plan, plan], plans_scope=dict(
+                                    scope, total_plan_count=2, included_plan_count=2))):
+                        self.assertEqual(self.start(**request, context=bad)[0], 400)
+                    self.assertEqual(self.start(**{mode: True}, context=context)[0], 400)
+                    self.assertEqual(self.start(**request, context=context, health_web_allowed=True)[0], 400)
+                    self.assertEqual(self.start(**(request | dict(consent_scope_version=0)), context=context)[0], 403)
+                    signer.assert_not_called()
+                with patch.object(bridge, "TURNS", bridge.TurnStore()):
+                    self.assertEqual(self.start(new_id(), **request, context=context)[0], 202)
+                kwargs = worker.call_args.kwargs
+                ticket = kwargs["origin_ticket"]
+                prompt = bridge.build_prompt("use another plan", kwargs["context"], True, ticket)
+                self.assertIn("[KORE-TEMPLATE-TARGET]", prompt)
+                self.assertIn("replaces_plan_id=" + target["plan_id"], prompt)
+                self.assertIn("base_plan_fingerprint=" + target["base_plan_fingerprint"], prompt)
+                if mode == "plan_origin_v2":
+                    with patch.object(sys, "path", [str(Path(__file__).parents[1] / "server"), *sys.path]):
+                        from origin_ticket import OriginTicketPolicy, verify_origin_ticket
+                        proof = verify_origin_ticket(ticket, policy=OriginTicketPolicy("private-test"),
+                                                     secret=b"s"*48)
+                        self.assertEqual(proof.template_plan_id, target["plan_id"])
+                        self.assertEqual(proof.base_plan_fingerprint, target["base_plan_fingerprint"])
+                    self.assertIn("[KORE-PLAN-ORIGIN-V2]", prompt)
+                else:
+                    self.assertIsNone(ticket)
+                    self.assertIn("kore-plan", prompt)
+                worker.reset_mock()
+
+    def test_swap_only_accepts_a_bound_complete_target_without_ticket_or_web(self):
+        plan = self._plan_projection()
         session = plan["sessions"][0]
         swap = dict(version=1, operation="replace_exercise", plan_id=plan["plan_id"],
                     session_id=session["session_id"], exercise_id=session["exercises"][0]["exercise_id"],
@@ -540,6 +599,8 @@ class TurnEndpointTests(unittest.TestCase):
                 del v2["plan_swap_v1"]
                 self.assertEqual(self.start(**v2)[0], 400)
                 v2_signer.assert_not_called()
+            row["sets"] = [dict(old_sets[0], reps_max=old_sets[0]["reps"])]
+            self.assertEqual(self.start(**options)[0], 400)
             row["sets"] = old_sets
             scope["complete"] = False
             self.assertEqual(self.start(**options)[0], 400)

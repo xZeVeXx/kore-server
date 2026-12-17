@@ -103,6 +103,8 @@ class FastMCPIntegrationTests(unittest.IsolatedAsyncioTestCase):
         def args(mid):
             ticket = self.origin_ticket.issue_origin_ticket(
                 secret=self.secret_text.encode(), conversation_id=chat, client_message_id=mid,
+                template_target=dict(plan_id=plan["replaces_plan_id"],
+                                     base_plan_fingerprint=plan["base_plan_fingerprint"]),
                 principal="private-mcp", nonce=secrets.token_urlsafe(24),
                 issued_at=now, expires_at=now + 180)
             return {"plan": plan, "origin_ticket": ticket}

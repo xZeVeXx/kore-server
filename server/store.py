@@ -422,6 +422,10 @@ class KoreStore:
         if origin.version != (2 if origin.client_message_id is not None else 1):
             raise ValueError("invalid origin version")
         normalized_plan = validate_and_normalize_plan(plan)
+        if origin.version == 2 and (
+                normalized_plan.get("replaces_plan_id") != origin.template_plan_id
+                or normalized_plan.get("base_plan_fingerprint") != origin.base_plan_fingerprint):
+            raise InvalidPlanProposal("proposal does not match signed template target")
         plan_id = str(uuid.uuid4())
         stored_plan = dict(normalized_plan)
         stored_plan["plan_id"] = plan_id
