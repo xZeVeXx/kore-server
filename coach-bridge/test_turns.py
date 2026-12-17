@@ -363,6 +363,53 @@ class TurnEndpointTests(unittest.TestCase):
 
     # ---- POST /coach mit client_message_id ------------------------------------------------
 
+    def test_swap_only_accepts_a_bound_complete_target_without_ticket_or_web(self):
+        from pathlib import Path
+        plan = json.loads((Path(__file__).parents[1] / "contract/synthetic-plan.json").read_text())
+        plan["plan_id"] = plan.pop("replaces_plan_id")
+        plan["session_count"] = len(plan["sessions"])
+        for session in plan["sessions"]:
+            session["exercise_count"] = len(session["exercises"])
+            for row in session["exercises"]:
+                row["set_count"] = len(row["sets"])
+        session = plan["sessions"][0]
+        swap = dict(version=1, operation="replace_exercise", plan_id=plan["plan_id"],
+                    session_id=session["session_id"], exercise_id=session["exercises"][0]["exercise_id"],
+                    base_plan_fingerprint=plan["base_plan_fingerprint"])
+        scope = dict(complete=True, total_plan_count=1, included_plan_count=1)
+        options = dict(health_context_allowed=True, consent_scope_version=bridge.CONSENT_SCOPE_VERSION,
+                       context=dict(plans_scope=scope, plans=[plan]), plan_swap_v1=swap)
+        with patch.dict("os.environ", KORE_PLAN_SWAP_V1="1"), patch(
+                "bridge.origin_ticket_for") as signer, patch("bridge.start_turn_worker") as worker:
+            self.assertIn("plan_swap_v1", bridge.capabilities_payload()["capabilities"])
+            for extra in (dict(health_web_allowed=True), dict(plan_origin_v2=True),
+                          dict(plan_swap_v1=dict(swap, version=True)), dict(plan_swap_v1=dict(swap, note="x")),
+                          dict(plan_swap_v1=dict(swap, exercise_id=new_id())),
+                          dict(plan_swap_v1=dict(swap, base_plan_fingerprint="sha256:" + "b"*64))):
+                self.assertEqual(self.start(**(options | extra))[0], 400)
+            scope["complete"] = False
+            self.assertEqual(self.start(**options)[0], 400)
+            scope["complete"] = True
+            session["exercises"][2]["set_count"] += 1
+            self.assertEqual(self.start(**options)[0], 400)
+            session["exercises"][2]["set_count"] -= 1
+            worker.assert_not_called()
+            mid = new_id()
+            self.assertEqual(self.start(message_id=mid, **options)[0], 202)
+            signer.assert_not_called()
+            kwargs = worker.call_args.kwargs
+            self.assertIsNone(kwargs["origin_ticket"])
+            self.assertIsNone(kwargs["session_ref"])
+            prompt = bridge.build_prompt("test", kwargs["context"], True)
+            self.assertIn("kore-plan-swap", prompt)
+            self.assertIn(mid, prompt)
+            self.assertNotIn(bridge.PLAN_CARD_DIRECTIVE, prompt)
+            fake = self.use_hermes(FakeHermes(block=False))
+            bridge.run_turn("test", scope="health", conversation_id=CONVERSATION,
+                            context=kwargs["context"], origin_ticket=None, session_ref=None)
+            args = fake.calls[0][0]
+            self.assertEqual(args[args.index("-t") + 1], "skills")
+
     def test_post_with_client_message_id_returns_202_and_runs_hermes_once(self):
         fake = self.use_hermes(FakeHermes(before=records(text("OK"), result_record("OK", SESSION_ID))))
         message_id = new_id()

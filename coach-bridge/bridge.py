@@ -437,6 +437,8 @@ def redact_plan_origin_ticket(text: str, origin_ticket=None) -> str:
 def capabilities_payload() -> dict:
     """Machine-readable contract so clients never infer a privacy boundary from deployment age."""
     capabilities = list(BRIDGE_CAPABILITIES)
+    if os.environ.get("KORE_PLAN_SWAP_V1") == "1":
+        capabilities.append("plan_swap_v1")
     if plan_origin_configured():
         capabilities.append("plan_origin_v1")
     if PROMPT_TRANSPORT == "stdin":
@@ -1287,12 +1289,16 @@ def consent_contract_error(data, require_health: bool = False):
     allowed = data["health_context_allowed"]
     if require_health and not allowed:
         return 403, {"error": "Health-Kontext ist nicht freigegeben"}
+    if "plan_swap_v1" in data and (require_health or "client_message_id" not in data):
+        return 400, {"error": "plan_swap_v1"}
     if allowed:
         scope_version = data.get("consent_scope_version")
         if type(scope_version) is not int or scope_version != CONSENT_SCOPE_VERSION:
             return 403, {"error": "Consent-Scope fehlt oder ist nicht unterstützt"}
         if "context" in data and not isinstance(data["context"], dict):
             return 400, {"error": "Health-Kontext muss ein JSON-Objekt sein"}
+        if "plan_swap_v1" in data.get("context", {}):
+            return 400, {"error": "plan_swap_v1"}
         if "context" in data and momentum_context_error(data["context"]):
             return 400, {"error": "kore_momentum entspricht nicht dem unterstützten Vertrag"}
         if "context" in data and patterns_context_error(data["context"]):
@@ -1319,6 +1325,68 @@ def health_web_requested(data) -> bool:
     return data.get("health_context_allowed") is True and data.get(HEALTH_WEB_FIELD) is True
 
 
+def _complete_list(parent, key, count, limit):
+    items = parent.get(key)
+    if (not isinstance(items, list) or type(parent.get(count)) is not int
+            or parent[count] != len(items) or len(items) > limit
+            or any(not isinstance(item, dict) or any(
+                k.endswith("_truncated") and v is not False for k, v in item.items()
+            ) for item in items)):
+        raise ValueError("incomplete list")
+    return items
+
+
+def _target_id(item, key):
+    value = item.get(key)
+    if not isinstance(value, str) or not valid_conversation_id(value.lower()):
+        raise ValueError("invalid target")
+    return value.lower()
+
+
+def valid_swap_target(swap, context):
+    """Match the selected row to the complete phone projection. Never infer a position."""
+    if (not isinstance(swap, dict) or set(swap) != {
+            "version", "operation", "plan_id", "session_id", "exercise_id", "base_plan_fingerprint"}
+            or type(swap["version"]) is not int or swap["version"] != 1
+            or swap["operation"] != "replace_exercise" or not isinstance(context, dict)):
+        return False
+    scope = context.get("plans_scope")
+    plans = context.get("plans")
+    if (not isinstance(scope, dict) or scope.get("complete") is not True
+            or not isinstance(plans, list) or not 1 <= len(plans) <= 8
+            or any(type(scope.get(k)) is not int or scope[k] != len(plans)
+                   for k in ("total_plan_count", "included_plan_count"))):
+        return False
+    try:
+        target = tuple(_target_id(swap, key) for key in ("plan_id", "session_id", "exercise_id"))
+        seen_plans = set()
+        matched = False
+        for plan in _complete_list(dict(scope, plans=plans), "plans", "total_plan_count", 8):
+            pid = _target_id(plan, "plan_id")
+            fingerprint = plan.get("base_plan_fingerprint")
+            if (pid in seen_plans or not isinstance(fingerprint, str)
+                    or not re.fullmatch(r"sha256:[0-9a-f]{64}", fingerprint)):
+                return False
+            seen_plans.add(pid)
+            sessions, rows = set(), set()
+            for session in _complete_list(plan, "sessions", "session_count", 14):
+                sid = _target_id(session, "session_id")
+                if sid in sessions:
+                    return False
+                sessions.add(sid)
+                for row in _complete_list(session, "exercises", "exercise_count", 32):
+                    eid = _target_id(row, "exercise_id")
+                    if eid in rows or not _complete_list(row, "sets", "set_count", 20):
+                        return False
+                    rows.add(eid)
+                    if (pid, sid, eid) == target:
+                        matched = (session.get("kind") == "strength"
+                                   and fingerprint == swap["base_plan_fingerprint"])
+        return matched
+    except ValueError:
+        return False
+
+
 def chat_contract_error(data):
     if error := consent_contract_error(data):
         return error
@@ -1329,6 +1397,12 @@ def chat_contract_error(data):
         return 400, {"error": "leere oder ungültige Nachricht"}
     if not valid_conversation_id(data.get("conversation_id")):
         return 400, {"error": "conversation_id ist keine kanonische kleingeschriebene UUID"}
+    if "plan_swap_v1" in data and (
+            os.environ.get("KORE_PLAN_SWAP_V1") != "1" or "plan_origin_v2" in data
+            or not data["health_context_allowed"] or health_web_requested(data)
+            or not valid_conversation_id(data.get("client_message_id"))
+            or not valid_swap_target(data["plan_swap_v1"], data.get("context"))):
+        return 400, {"error": "plan_swap_v1"}
     if "session" in data and data["session"] is None:
         return 400, {"error": "Session-ID ist ungültig"}
     if not valid_scoped_session(data.get("session")):
@@ -1544,6 +1618,13 @@ def _prompt_body(message: str, context, health_context_allowed: bool, origin_tic
         sort_keys=True,
         separators=(",", ":"),
     )
+    if "plan_swap_v1" in context:
+        origin_instruction = (
+            "[KORE-PLAN-SWAP] Return one fenced kore-plan-swap JSON block only. "
+            "Copy exactly the fields of plan_swap_v1 and add only exercise_key "
+            "for the replacement catalog entry. If uncertain, ask for clarification. "
+            "No full plan and no tool calls."
+        )
     safety = momentum_safety_directive(context)
     safety_suffix = f"\n\n{safety}" if safety else ""
     patterns = patterns_directive(context)
@@ -2374,6 +2455,9 @@ def run_turn(message: str, *, scope: str, conversation_id, session_ref, context,
     # Prozessliste noch die Platte.
     prompt_bytes = prompt.encode("utf-8")
     toolsets = toolsets_for(scope, origin_ticket is not None, health_web=health_web)
+    if scoped_context and "plan_swap_v1" in scoped_context:
+        toolsets = ("skills",)
+        session_ref = None
 
     if session_ref is None:
         resume_id, context_state, reset_reason = None, "new", None
@@ -3695,7 +3779,12 @@ class Handler(BaseHTTPRequestHandler):
         conversation_id = data["conversation_id"]
         message = data["message"].strip()
         context = data.get("context")
-        origin_ticket = origin_ticket_for(scope, conversation_id)
+        if "plan_swap_v1" in data:
+            swap = dict(data["plan_swap_v1"], client_message_id=client_message_id)
+            context = dict(context, plan_swap_v1=swap)
+            origin_ticket = None
+        else:
+            origin_ticket = origin_ticket_for(scope, conversation_id)
         try:
             validate_turn_prompt(message, scope, context, origin_ticket,
                                  health_web=health_web_requested(data))
@@ -3724,7 +3813,7 @@ class Handler(BaseHTTPRequestHandler):
                 turn,
                 message=message,
                 context=context,
-                session_ref=data.get("session"),
+                session_ref=None if "plan_swap_v1" in data else data.get("session"),
                 origin_ticket=origin_ticket,
                 health_web=health_web_requested(data),
             )
