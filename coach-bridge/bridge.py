@@ -1426,6 +1426,17 @@ def valid_template_scope(scope):
         return False
     if scope.get("kind") == "order":
         return set(scope) == {"kind", "session_id"}
+    if scope.get("kind") == "cardio":
+        return (set(scope) == {"kind", "session_id", "field"}
+                and scope["field"] in ("duration", "distance"))
+    if scope.get("kind") == "rest":
+        return (set(scope) == {"kind", "session_id", "exercise_id"}
+                and valid_conversation_id(scope["exercise_id"]))
+    if scope.get("kind") == "superset":
+        return (set(scope) == {"kind", "session_id", "exercise_id", "second_exercise_id"}
+                and valid_conversation_id(scope["exercise_id"])
+                and valid_conversation_id(scope["second_exercise_id"])
+                and scope["exercise_id"] != scope["second_exercise_id"])
     return (scope.get("kind") == "set"
             and set(scope) == {"kind", "session_id", "exercise_id", "set_index", "field"}
             and valid_conversation_id(scope["exercise_id"])
@@ -1493,15 +1504,24 @@ def complete_plan_library(context, swap=None):
                 selected_unit = restriction and restriction["session_id"] == sid
                 if selected_unit and restriction["kind"] == "order":
                     matched = len(exercises) >= 2
-                for row in exercises:
+                if selected_unit and restriction["kind"] == "cardio":
+                    matched = session["kind"] == "cardio"
+                for index, row in enumerate(exercises):
                     eid = _target_id(row, "exercise_id")
                     sets = _complete_list(row, "sets", "set_count", 20)
                     if eid in rows or not _valid_name(row) or not sets or not all(map(_valid_set, sets)):
                         return False
                     rows.add(eid)
-                    if (selected_unit and restriction["kind"] == "set"
-                            and restriction["exercise_id"] == eid):
-                        matched = restriction["set_index"] < len(sets)
+                    if selected_unit and restriction.get("exercise_id") == eid:
+                        if restriction["kind"] == "set":
+                            matched = restriction["set_index"] < len(sets)
+                        elif restriction["kind"] == "rest":
+                            matched = session["kind"] == "strength"
+                        elif restriction["kind"] == "superset" and index + 1 < len(exercises):
+                            neighbor = exercises[index + 1]
+                            matched = (session["kind"] == "strength"
+                                       and "superset_group" not in row and "superset_group" not in neighbor
+                                       and _target_id(neighbor, "exercise_id") == restriction["second_exercise_id"])
                     if (pid, sid, eid) == target:
                         matched = (session.get("kind") == "strength"
                                    and fingerprint == swap["base_plan_fingerprint"])
@@ -1772,6 +1792,16 @@ def _prompt_body(message: str, context, health_context_allowed: bool, origin_tic
             selection = template["scope"]
             if selection["kind"] == "order":
                 action = "Ändere ausschließlich die Reihenfolge der vorhandenen Übungen dieser Einheit."
+            elif selection["kind"] == "rest":
+                action = f"Ändere ausschließlich rest_seconds in exercise_id={selection['exercise_id']}."
+            elif selection["kind"] == "cardio":
+                field_name = "duration_min" if selection["field"] == "duration" else "distance_km"
+                action = f"Ändere ausschließlich cardio_target.{field_name} dieser Cardioeinheit."
+            elif selection["kind"] == "superset":
+                action = (f"Verbinde ausschließlich exercise_id={selection['exercise_id']} und die direkt "
+                          f"folgende exercise_id={selection['second_exercise_id']} als Supersatz. "
+                          "Setze nur bei diesen beiden Übungen dieselbe in dieser Einheit bisher unbenutzte "
+                          "superset_group (Ganzzahl 1 bis 64). Behalte die Reihenfolge bei.")
             else:
                 fields = "weight_kg" if selection["field"] == "weight" else "reps und ggf. reps_max"
                 action = (f"Ändere ausschließlich {fields} in exercise_id={selection['exercise_id']}, "

@@ -72,6 +72,14 @@ An explicit null or unknown field is invalid. All IDs are canonical lowercase UU
 - `{"kind":"set","session_id":"<uuid>","exercise_id":"<uuid>","set_index":0,"field":"weight"}`
   permits changing only `weight_kg` in that set. Use `"field":"reps"` for
   `reps` and the optional upper bound `reps_max`. The index is a zero-based integer.
+- `{"kind":"rest","session_id":"<uuid>","exercise_id":"<uuid>"}` changes only
+  that strength exercise's rest_seconds.
+- `{"kind":"cardio","session_id":"<uuid>","field":"duration"}` changes only
+  cardio_target.duration_min of a cardio session. Use "distance" for distance_km.
+- `{"kind":"superset","session_id":"<uuid>","exercise_id":"<uuid>","second_exercise_id":"<uuid>"}`
+  selects two immediate neighbors in that order in one strength session.
+  Neither may already have a superset_group. Assign a single unused group
+  to just this pair. The app verifies the actual change against the selection.
 
 The bridge verifies the exact session, row and index against the selected
 template before starting Hermes. Both routes require a full proposal with
