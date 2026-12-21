@@ -91,10 +91,11 @@ class IsolatedForgetTests(ForgetTestCase):
             self.assertFalse(self.forget()["isolated_confirmed"])
             self.assertEqual(set(cli.sessions), {TIP, ROOT})
 
-    def _check_scope_during_worker(self, worker_scope, forget_scope):
+    def _check_scope_during_worker(self, worker_scope, forget_scope, isolated=True):
         ready, resume = threading.Event(), threading.Event()
-        turn, _ = self.store.create(CONVERSATION, self.mid, worker_scope, request_digest=b"test")
-        record = self.ledger.record_isolated
+        turn, _ = self.store.create(CONVERSATION, self.mid, worker_scope, request_digest=b"test" if isolated else b"")
+        method = "record_isolated" if isolated else "touch"
+        record = getattr(self.ledger, method)
 
         def delayed_record(*args):
             ready.set()
@@ -104,9 +105,9 @@ class IsolatedForgetTests(ForgetTestCase):
 
         worker = threading.Thread(target=bridge._turn_worker, args=(self.store, turn),
                                   kwargs=dict(message="test", context={}, session_ref=None,
-                                              origin_ticket=None, isolated=True))
+                                              origin_ticket=None, isolated=isolated))
         cli = FakeSessionsCLI({TIP: session("oneshot")})
-        with patch.object(self.ledger, "record_isolated", side_effect=delayed_record), patch(
+        with patch.object(self.ledger, method, side_effect=delayed_record), patch(
                 "bridge._run_process_bounded", side_effect=hermes_process(reply_stream(session_id=TIP))) as run:
             worker.start()
             try:
@@ -136,15 +137,99 @@ class IsolatedForgetTests(ForgetTestCase):
     def test_health_revoke_ignores_general_worker(self):
         self._check_scope_during_worker("general", "health")
 
+    def test_normal_health_worker_blocks_scope_confirmation(self):
+        self._check_scope_during_worker("health", "health", isolated=False)
+
+    def test_normal_health_worker_blocks_global_confirmation(self):
+        self._check_scope_during_worker("health", "all", isolated=False)
+
+    def test_general_worker_does_not_block_health(self):
+        self._check_scope_during_worker("general", "health", isolated=False)
+
+    def test_targeted_deletion_only_counts_matching_workers(self):
+        for isolated in (False, True):
+            mid = str(uuid.uuid4())
+            turn, _ = self.store.create(CONVERSATION, mid, "health",
+                                        request_digest=b"test" if isolated else b"")
+            with patch("bridge.run_turn") as run:
+                def forget_during_turn(*args, **kwargs):
+                    responses.append(bridge.forget(conversation_id=OTHER_CONVERSATION,
+                                                   sessions=[], store=self.store))
+                    responses.append(bridge.forget(conversation_id=CONVERSATION,
+                                                   sessions=[], store=self.store))
+                    return bridge.TurnOutcome("", False, None, "new", None, None)
+                responses = []
+                run.side_effect = forget_during_turn
+                bridge._turn_worker(self.store, turn, message="test", context={}, session_ref=None,
+                                    origin_ticket=None, isolated=isolated)
+                self.assertEqual([r["failed"] for r in responses], [0, 1])
+
+    def test_sync_chat_and_day_register_before_hermes(self):
+        from test_adjust_today import ORIGINAL
+        from test_runner_stream_json import StreamJsonRunnerTests
+        chat = dict(message="test", conversation_id=CONVERSATION, health_context_allowed=False)
+        day = dict(session=ORIGINAL, health_context_allowed=True,
+                   consent_scope_version=bridge.CONSENT_SCOPE_VERSION, context={"readiness": 40})
+        self.use_cli({})
+        for path, data, expected in (("/coach", chat, [1, 0, 1]), ("/coach/adjust-today", day, [0, 1, 1])):
+            def forget_during_turn(*args, **kwargs):
+                for params in (dict(conversation_id=CONVERSATION, sessions=[]),
+                               dict(scope="health"), dict(scope="all")):
+                    failures.append(bridge.forget(store=self.store, **params)["failed"])
+                return bridge.TurnOutcome(json.dumps(dict(session=ORIGINAL)), False, None, "new", None, None)
+            failures = []
+            with patch("bridge.run_turn", side_effect=forget_during_turn):
+                StreamJsonRunnerTests.post(self, path, data)
+            self.assertEqual(failures, expected)
+            self.assertEqual(bridge.forget(scope="all", store=self.store)["failed"], 0)
+
+    def test_start_during_scope_deletion_blocks_only_matching_runs(self):
+        from test_adjust_today import ORIGINAL
+        from test_runner_stream_json import StreamJsonRunnerTests
+        day = dict(session=ORIGINAL, health_context_allowed=True,
+                   consent_scope_version=bridge.CONSENT_SCOPE_VERSION, context={"readiness": 40})
+        statuses = []
+        def start_during_listing(scope):
+            statuses.append(bridge.adjust_today(day)[0])
+            statuses.append(StreamJsonRunnerTests.post(self, "/coach", dict(
+                message="test", conversation_id=OTHER_CONVERSATION, health_context_allowed=False))[0])
+            return [], 0
+        with patch("bridge.scope_session_ids", side_effect=start_during_listing), patch(
+                "bridge.run_turn", return_value=bridge.TurnOutcome("ok", False, None, "new", None, None)) as run:
+            bridge.forget(scope="health", store=self.store)
+            self.assertEqual(statuses, [bridge.TURN_REQUEST_ERRORS["busy"][0], 200])
+            self.assertEqual(run.call_count, 1)
+
+    def test_targeted_deletion_rejects_late_admission_only_for_its_chat(self):
+        def start_after_drop(*args, **kwargs):
+            with self.assertRaises(bridge.TurnsBusy):
+                self.store.create(CONVERSATION, self.mid, "health")
+            other, _ = self.store.create(OTHER_CONVERSATION, self.mid, "health")
+            self.store.finish(other, bridge.TurnOutcome("", False, None, "new", None, None))
+        with patch.object(self.store, "drop", side_effect=start_after_drop) as drop:
+            bridge.forget(conversation_id=CONVERSATION, sessions=[], store=self.store)
+            drop.assert_called_once()
+        turn, _ = self.store.create(CONVERSATION, self.mid, "health")
+        self.store.finish(turn, bridge.TurnOutcome("", False, None, "new", None, None))
+
+    def test_dropped_worker_cannot_start_after_deletion(self):
+        turn, _ = self.store.create(CONVERSATION, self.mid, "health")
+        bridge.forget(conversation_id=CONVERSATION, sessions=[], store=self.store)
+        with patch("bridge.run_turn") as run:
+            bridge._turn_worker(self.store, turn, message="test", context={}, session_ref=None,
+                                origin_ticket=None)
+            run.assert_not_called()
+        self.assertFalse(turn.holds_slot)
+
     def test_parallel_incomplete_and_duplicate_workers(self):
-        self.ledger.begin_isolated(self.tag, "health")
+        self.ledger.begin_run("health", CONVERSATION, tag=self.tag)
         self.ledger.record_isolated(self.tag, "health", [TIP], False)
         cli = self.use_cli({TIP: session("oneshot")})
         with self.assertRaises(ValueError):
-            self.ledger.begin_isolated(self.tag, "health")
+            self.ledger.begin_run("health", CONVERSATION, tag=self.tag)
         self.assertFalse(self.forget()["isolated_confirmed"])
         self.assertEqual(cli.calls, [])
-        self.ledger.end_isolated(self.tag)
+        self.ledger.end_run(self.tag)
         self.assertFalse(self.forget()["isolated_confirmed"])
         self.assertEqual(cli.sessions, {})
 

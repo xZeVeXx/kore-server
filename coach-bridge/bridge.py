@@ -2229,7 +2229,8 @@ class SessionLedger:
         self.max_entries = max_entries
         self._lock = threading.Lock()
         self._isolated = {}  # Hermes-ID -> (request tag, expected session count, seal)
-        self._active = {}  # isolated request tag -> scope
+        self._active = {}  # unique run key or isolated request tag -> (scope, conversation)
+        self._deleting = None
         self._entries = None  # Hermes-ID -> (Scope, zuletzt benutzt)
 
     def _load_locked(self) -> dict:
@@ -2279,21 +2280,47 @@ class SessionLedger:
             return False
         return True
 
-    def begin_isolated(self, tag, scope):
-        # A buffered replay never reaches the worker. A second worker may not overwrite a prior proof.
+    def deletion_blocks(self, scope, conversation_id):
         with self._lock:
-            self._load_locked()
-            if tag in self._active or any(row[0] == tag for row in self._isolated.values()):
-                raise ValueError("duplicate isolated request")
-            self._active[tag] = scope
+            return self._deleting is not None and self._deleting(scope, conversation_id)
 
-    def end_isolated(self, tag):
+    def begin_run(self, scope, conversation_id, *, tag=None, turn=None):
+        """Atomically admit a worker or synchronous run against the current deletion."""
         with self._lock:
-            self._active.pop(tag, None)
+            if turn is not None and turn.status != "running":
+                return None
+            if self._deleting and self._deleting(scope, conversation_id):
+                return None
+            if tag is not None:
+                self._load_locked()
+                if tag in self._active or any(row[0] == tag for row in self._isolated.values()):
+                    raise ValueError("duplicate isolated request")
+            key = tag if tag is not None else object()
+            self._active[key] = (scope, conversation_id)
+            return key
 
-    def active_isolated_count(self, scopes):
+    def end_run(self, key):
         with self._lock:
-            return sum(scope in scopes for scope in self._active.values())
+            self._active.pop(key, None)
+
+    @contextmanager
+    def deleting(self, scope, conversation_id):
+        # The maintenance lock serializes deletions. Hold the ledger lock only for admission
+        # and the snapshot, never for process termination or CLI calls. Late workers must
+        # still count even after the turn store no longer contains their cancelled turns.
+        def affected(run_scope, chat):
+            if scope is not None:
+                return run_scope in FORGET_SCOPES[scope]
+            return chat == conversation_id
+
+        with self._lock:
+            self._deleting = affected
+            active = sum(affected(*row) for row in self._active.values())
+        try:
+            yield active
+        finally:
+            with self._lock:
+                self._deleting = None
 
     def record_isolated(self, tag, scope, ids, complete):
         # Persist an incomplete proof before a correction, then seal both IDs together.
@@ -2988,6 +3015,9 @@ class TurnStore:
         """(turn, is_new). Wiederholung derselben Nachricht → derselbe Turn, kein zweiter Lauf.
         Wirft TurnInProgress (anderer Turn laeuft im Chat) bzw. TurnsBusy (Laufgrenze)."""
         with self._cond:
+            # Also reject admission during deletion if the thread would start only after it ends.
+            if SESSION_LEDGER.deletion_blocks(scope, conversation_id):
+                raise TurnsBusy()
             existing = self._index.get((conversation_id, client_message_id))
             if existing is not None:
                 previous = self._turns[existing]
@@ -3280,16 +3310,14 @@ def _turn_worker(store: TurnStore, turn: Turn, *, message, context, session_ref,
                  health_web=False, isolated=False):
     """Ein Worker pro Turn. Die App-Verbindung spielt hier keine Rolle; beendet wird Hermes nur
     durch Stopp, Zeitlimit, Ausgabelimit oder den Aufraeum-Thread."""
-    tag = None
+    key = None
+    ledger = SESSION_LEDGER
     try:
-        if isolated:
-            candidate = _isolated_tag(turn.conversation_id, turn.client_message_id)
-            with _SESSION_MAINTENANCE_LOCK:
-                if turn.status != "running":
-                    store.finish(turn, None)
-                    return
-                SESSION_LEDGER.begin_isolated(candidate, turn.scope)
-                tag = candidate
+        tag = _isolated_tag(turn.conversation_id, turn.client_message_id) if isolated else None
+        key = ledger.begin_run(turn.scope, turn.conversation_id, tag=tag, turn=turn)
+        if key is None:
+            store.finish(turn, None, failure_class="forget")
+            return
         outcome = run_turn(
             message,
             **({"isolated_tag": tag} if tag else {}),
@@ -3310,10 +3338,11 @@ def _turn_worker(store: TurnStore, turn: Turn, *, message, context, session_ref,
     except Exception as error:
         store.finish(turn, None, failure_class=f"bridge_exception:{type(error).__name__}")
         return
+    else:
+        store.finish(turn, outcome)
     finally:
-        if tag:
-            SESSION_LEDGER.end_isolated(tag)
-    store.finish(turn, outcome)
+        if key is not None:
+            ledger.end_run(key)
 
 
 def start_turn_worker(store: TurnStore, turn: Turn, **request) -> None:
@@ -3632,45 +3661,46 @@ def forget(*, conversation_id=None, sessions=None, scope=None, store=None, isola
     nach SESSION_RETENTION_DAYS Tagen.
     """
     store = TURNS if store is None else store
+    with _SESSION_MAINTENANCE_LOCK, SESSION_LEDGER.deleting(scope, conversation_id) as active:
+        return _forget_locked(store, scope, conversation_id, sessions, isolated_requests, active)
+
+
+def _forget_locked(store, scope, conversation_id, sessions, isolated_requests, active):
     counts = _forget_counts()
+    counts["failed"] = active
     deadline = time.monotonic() + FORGET_BUDGET_S
     outcomes = {}
     if scope is not None:
         store.drop(scope=scope)
-        with _SESSION_MAINTENANCE_LOCK:
-            try:
-                # drop() cancels processes but workers may still publish sessions. New isolated
-                # workers cannot register under the maintenance lock. Never confirm this snapshot
-                # while a matching worker may still write to the ledger.
-                counts["failed"] += SESSION_LEDGER.active_isolated_count(FORGET_SCOPES[scope])
-                for kore_scope in FORGET_SCOPES[scope]:
-                    for sid in SESSION_LEDGER.session_ids(kore_scope):
-                        if sid in outcomes:
-                            continue
-                        if time.monotonic() > deadline:
-                            counts["failed"] += 1
-                            outcomes[sid] = "failed"
-                            continue
-                        forget_session_chain(sid, kore_scope, counts, outcomes)
+        try:
+            for kore_scope in FORGET_SCOPES[scope]:
+                for sid in SESSION_LEDGER.session_ids(kore_scope):
+                    if sid in outcomes:
+                        continue
                     if time.monotonic() > deadline:
                         counts["failed"] += 1
+                        outcomes[sid] = "failed"
                         continue
-                    listing = scope_session_ids(kore_scope)
-                    if listing is None:
-                        counts["failed"] += 1
-                        continue
-                    ids, hidden = listing
-                    counts["failed"] += hidden
-                    # Schon ueber das Buch geloeschte nicht noch einmal; Gescheiterte zaehlen je Quelle wie bisher.
-                    ids = [sid for sid in ids if outcomes.get(sid) not in ("deleted", "not_found")]
-                    for position, sid in enumerate(ids):
-                        if time.monotonic() > deadline:
-                            counts["failed"] += len(ids) - position
-                            break
-                        outcomes[sid] = delete_listed_session(sid, kore_scope)
-                        counts[outcomes[sid]] += 1
-            finally:
-                _forget_ledger_outcomes(outcomes)
+                    forget_session_chain(sid, kore_scope, counts, outcomes)
+                if time.monotonic() > deadline:
+                    counts["failed"] += 1
+                    continue
+                listing = scope_session_ids(kore_scope)
+                if listing is None:
+                    counts["failed"] += 1
+                    continue
+                ids, hidden = listing
+                counts["failed"] += hidden
+                # Schon ueber das Buch geloeschte nicht noch einmal; Gescheiterte zaehlen je Quelle wie bisher.
+                ids = [sid for sid in ids if outcomes.get(sid) not in ("deleted", "not_found")]
+                for position, sid in enumerate(ids):
+                    if time.monotonic() > deadline:
+                        counts["failed"] += len(ids) - position
+                        break
+                    outcomes[sid] = delete_listed_session(sid, kore_scope)
+                    counts[outcomes[sid]] += 1
+        finally:
+            _forget_ledger_outcomes(outcomes)
         return counts
 
     if isolated_requests and not any(
@@ -3678,26 +3708,25 @@ def forget(*, conversation_id=None, sessions=None, scope=None, store=None, isola
         store.drop(conversation_id=conversation_id, isolated_requests=set(isolated_requests))
     else:
         store.drop(conversation_id=conversation_id)
-    with _SESSION_MAINTENANCE_LOCK:
-        try:
-            for ref in dict.fromkeys(sessions or ()):
-                if time.monotonic() > deadline:
-                    counts["failed"] += 1
-                    continue
-                ref_scope = ref.partition(":")[0]
-                hermes_session_id = verify_session(ref, ref_scope, conversation_id)
-                if hermes_session_id is None:
-                    counts["failed"] += 1
-                    continue
-                # Je Referenz eigene Ergebnisse: jede signierte Referenz zaehlt wie bisher fuer sich.
-                ref_outcomes = {}
-                forget_session_chain(hermes_session_id, ref_scope, counts, ref_outcomes)
-                outcomes.update(ref_outcomes)
-            if isolated_requests:
-                counts["isolated_confirmed"] = _forget_isolated(
-                    conversation_id, isolated_requests, deadline, counts, outcomes)
-        finally:
-            _forget_ledger_outcomes(outcomes)
+    try:
+        for ref in dict.fromkeys(sessions or ()):
+            if time.monotonic() > deadline:
+                counts["failed"] += 1
+                continue
+            ref_scope = ref.partition(":")[0]
+            hermes_session_id = verify_session(ref, ref_scope, conversation_id)
+            if hermes_session_id is None:
+                counts["failed"] += 1
+                continue
+            # Je Referenz eigene Ergebnisse: jede signierte Referenz zaehlt wie bisher fuer sich.
+            ref_outcomes = {}
+            forget_session_chain(hermes_session_id, ref_scope, counts, ref_outcomes)
+            outcomes.update(ref_outcomes)
+        if isolated_requests:
+            counts["isolated_confirmed"] = _forget_isolated(
+                conversation_id, isolated_requests, deadline, counts, outcomes)
+    finally:
+        _forget_ledger_outcomes(outcomes)
     return counts
 
 
@@ -3936,6 +3965,22 @@ def adjustment_escalates(original: dict, adjusted: dict) -> bool:
     return False
 
 
+def _sync_turn(message, *, scope, conversation_id, **kwargs):
+    ledger, store = SESSION_LEDGER, TURNS
+    key = ledger.begin_run(scope, conversation_id)
+    if key is None:
+        return None
+    try:
+        if not store.reserve_run():
+            return None
+        try:
+            return run_turn(message, scope=scope, conversation_id=conversation_id, **kwargs)
+        finally:
+            store.release_run()
+    finally:
+        ledger.end_run(key)
+
+
 def adjust_today(data) -> tuple:
     if error := consent_contract_error(data, require_health=True):
         return error
@@ -3956,14 +4001,11 @@ def adjust_today(data) -> tuple:
     )
     # Health-Scope wie im Chat: --source kore-health, Werkzeugliste nach toolsets_for. Ohne
     # Chat-ID gibt es kein Herkunftsticket, also auch kein kore-Toolset.
-    if not TURNS.reserve_run():
+    outcome = _sync_turn(prompt, scope="health", conversation_id=None, session_ref=None,
+                         context=data.get("context"), origin_ticket=None, max_turns="4")
+    if outcome is None:
         status, sentence = TURN_REQUEST_ERRORS["busy"]
         return status, {"error": sentence, "code": "busy"}
-    try:
-        outcome = run_turn(prompt, scope="health", conversation_id=None, session_ref=None,
-                           context=data.get("context"), origin_ticket=None, max_turns="4")
-    finally:
-        TURNS.release_run()
     if outcome.error_code is not None:
         journal_turn_failure(turn_id=None, scope="health", error_code=outcome.error_code,
                              failure_class=outcome.failure_class, exit_code=outcome.exit_code)
@@ -4366,21 +4408,18 @@ class Handler(BaseHTTPRequestHandler):
                 return
             scope = session_scope(data.get("health_context_allowed") is True)
             conversation_id = data["conversation_id"]
-            if not TURNS.reserve_run():
+            outcome = _sync_turn(
+                data["message"].strip(),
+                scope=scope,
+                conversation_id=conversation_id,
+                session_ref=data.get("session"),
+                context=data.get("context"),
+                origin_ticket=origin_ticket_for(scope, conversation_id),
+                health_web=health_web_requested(data),
+            )
+            if outcome is None:
                 self._send_turn_error("busy")
                 return
-            try:
-                outcome = run_turn(
-                    data["message"].strip(),
-                    scope=scope,
-                    conversation_id=conversation_id,
-                    session_ref=data.get("session"),
-                    context=data.get("context"),
-                    origin_ticket=origin_ticket_for(scope, conversation_id),
-                    health_web=health_web_requested(data),
-                )
-            finally:
-                TURNS.release_run()
             if outcome.error_code is not None:
                 journal_turn_failure(turn_id=None, scope=scope, error_code=outcome.error_code,
                                      failure_class=outcome.failure_class,
