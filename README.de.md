@@ -131,7 +131,7 @@ Führ die Schritte als der Linux-Nutzer aus, der Bridge und Hermes betreibt (nic
 ```bash
 git clone https://github.com/xZeVeXx/kore-server.git ~/kore-server
 cd ~/kore-server
-git checkout --detach v0.17.1
+git checkout --detach v0.18.0
 ```
 
 **2. Den Zustandsordner der Kopplung anlegen.** Er muss *vor* `docker compose up` existieren,
@@ -1072,6 +1072,12 @@ auf einem anderen Rechner laufen. Die weiteren Unterbefehle sind `init-state`, `
 Kopplungs-Hinweis ist zweisprachig.
 
 ## Aktualisieren
+
+**Für 0.18.0** sichere zuerst die Datenbank, den Bridge-Zustand und die Profile. Aktualisiere
+vor dem Neustart den Kore-App-Chat-Abschnitt in der `SOUL.md` jedes betroffenen Profils.
+Die [Checkliste zum Update](CHANGELOG.md#upgrading-from-0171) erklärt die optionalen
+Einstellungen für Gedächtnis und getrennte Anfragen. Nutze für v2-Planvorschläge einen
+eigenen MCP-Dienst, damit der reguläre Coach seine zehn Werkzeuge behält.
 
 ```bash
 cd ~/kore-server

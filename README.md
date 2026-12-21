@@ -128,7 +128,7 @@ Run the steps as the Linux user that will run the bridge and Hermes (not as root
 ```bash
 git clone https://github.com/xZeVeXx/kore-server.git ~/kore-server
 cd ~/kore-server
-git checkout --detach v0.17.1
+git checkout --detach v0.18.0
 ```
 
 **2. Create the pairing state directory.** It must exist *before* `docker compose up`; otherwise
@@ -1038,6 +1038,11 @@ for example when they run on another machine. The other sub-commands are `init-s
 pairing hint is bilingual.
 
 ## Upgrading
+
+**For 0.18.0**, first back up the database, bridge state and profiles. Before restarting,
+update the Kore app chat section of each relevant profile's `SOUL.md`. Follow the
+[release checklist](CHANGELOG.md#upgrading-from-0171) for the optional memory and
+isolation settings. Keep the ordinary ten-tool MCP separate from any v2 proposal-only service.
 
 ```bash
 cd ~/kore-server

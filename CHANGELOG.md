@@ -2,6 +2,64 @@
 
 All notable changes to `kore-server`. Versions follow the Kore app's release it is tested with.
 
+## 0.18.0
+
+### Fixed
+
+- When a chat or a daily adjustment is still running, the bridge withholds confirmation if
+  that request could leave a session behind after deletion. Retry once the request finishes.
+
+### Security
+
+- Targeted deletion checks the chat and request identifiers against the session ledger.
+  Missing or incomplete evidence cannot confirm deletion. Deleting a bridge session does
+  not guarantee removal of memories held by an external provider.
+
+### Added
+
+- The bridge can accept selected measurements, exercise swaps and targeted edits to a
+  training template. Direct plan requests can optionally use the regular coach's memory.
+- A separate v2 inbox binds each proposal to its originating request. When all four v2
+  slots are full, a successful new proposal can displace the oldest pending v2 proposal
+  once it is at least seven days old. This leaves v1 proposals untouched.
+
+### Changed
+
+- Every proposed set needs explicit numeric `weight_kg` and integer `reps`. Include the
+  catalogue key for timed exercises. The v2 inbox checks each proposal again on read.
+
+### Upgrading from 0.17.1
+
+1. Finish active requests. Back up the database consistently, the entire bridge state,
+   pairing files, configuration and profile files. Check out `v0.18.0` and verify the
+   release commit as described in the [upgrade guide](README.md#upgrading).
+2. In each relevant profile's `SOUL.md`, replace only the Kore app chat section with
+   [the current template](hermes/kore-app-chat-soul.md). Preserve all other instructions.
+3. Leave the new switches off for the first start. Rebuild ingest and MCP with
+   `docker compose up -d --build`. The store adds a nullable request ID and a unique
+   index automatically. Restart the bridge, run `python3 scripts/kore-doctor` and check
+   `hermes -p <profile> mcp test kore`. The ordinary profile should still see ten tools.
+4. For mixed operation, keep `KORE_HERMES_PROFILE` unchanged. Provision a separate
+   profile for the same user without memory, automatic preloads or extra extensions.
+   Use separate session storage and disable `skills.inline_shell` on both profiles.
+   In `coach-bridge/bridge.env`, set `KORE_HERMES_ISOLATED_PROFILE` to that second name
+   before enabling `KORE_COACH_ISOLATED_V1=1`. Preserve the profile binding and both
+   ledgers for cleanup even when disabling the feature.
+5. On that bridge, optionally set `KORE_COACH_DETAILS_V1=1` for selected data and
+   `KORE_PLAN_SWAP_V1=1` for swaps. Enable `KORE_PLAN_MEMORY_V1=1` only with consent to use
+   the ordinary profile's memory for direct plan edits and swaps. Memory can also
+   run without isolated questions. Disable `KORE_PLAN_ORIGIN_V2` on this bridge. These requests require `plan_memory_v1: true`, start
+   a fresh session and exclude web search and MCP access. Detail questions stay isolated.
+   Restart the bridge and verify the advertised capabilities, access and deletion with
+   synthetic requests before using personal data.
+6. Keep `KORE_PLAN_ORIGIN_V2` off on the regular MCP service. For optional v2 proposals,
+   follow the [staged activation guide](contract/optional-coach-turns.md#staged-activation).
+   Set `KORE_PLAN_ORIGIN_V2=1` for the separate proposal-only MCP process and its matching
+   ingest service, recreate the services and verify that this MCP lists only
+   `propose_training_plan`. Only then enable that flag on a bridge without plan memory and restart it.
+   Verify both queues and regular reads. Before a downgrade, stop v2 issuance, let
+   outstanding tickets expire and reconcile pending v2 proposals on the current release.
+
 ## 0.17.1
 
 ### Fixed
