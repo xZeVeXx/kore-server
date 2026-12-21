@@ -17,6 +17,40 @@ configuration. On `coach_isolated_v1: true`, start a fresh turn with only the
 skills toolset, no ticket, no session continuation and no returned session
 reference. Ordinary legacy requests retain their original toolsets.
 
+### Mixed operation on one bridge
+
+A dedicated isolated test installation can continue using its existing single
+profile. For mixed operation set `KORE_HERMES_ISOLATED_PROFILE` to a second
+named profile before enabling the isolated flags. Use 1–63 ASCII letters,
+digits, underscores or hyphens, beginning with a letter or digit. The name
+must differ from `default` and `KORE_HERMES_PROFILE`, ignoring case.
+Provision distinct profile directories, regular config.yaml files with
+`skills.inline_shell: false`, separate session storage and independent MCP
+credentials. Confirm the effective tools, memory and preload settings using
+synthetic requests. These operator checks remain mandatory.
+
+Ordinary chat, its v1 tickets, title lookup and daily adjustment keep the
+original profile. Its MCP retains the usual read tools. Isolated turns,
+including swap corrections, use the second profile and a separate working
+directory. The optional v2 route requires a separate proposal-only MCP
+process in that profile. A failed isolated attempt never retries on the
+ordinary profile. The bridge checks both profiles at startup and checks
+the isolated route again before launching it.
+
+The original ledger stays with the original profile, including earlier
+isolated turns. Keep the whole state directory when upgrading. The bridge
+persists the profile names in `isolated/profiles.json` and a separate ledger
+in `isolated/bridge-sessions.json`. Treat this pair as fixed. Changing a
+profile requires a controlled state migration. Rotation of the bridge token
+invalidates targeted proofs but preserves profile routing for scope cleanup.
+Deletion and expiry visit both profiles under one lock and time budget.
+A profile with missing bindings or configuration cannot confirm deletion.
+
+To disable isolated traffic, turn off the isolated and v2 flags first.
+Retain both profiles and their files for cleanup. The bridge can then omit
+the secondary environment setting and still route maintenance using the
+saved binding. Re-enabling isolated traffic requires the original binding.
+
 ## Targeted deletion
 
 With `isolated_forget_v1`, the authenticated single-chat `POST /coach/forget`
@@ -152,10 +186,10 @@ V1 proposals never expire under this rule.
    and check that MCP lists exactly one tool, `propose_training_plan`. If
    either check fails, keep issuance disabled. Never mix a new bridge with
    an old, full-tool MCP process.
-3. Configure the isolated bridge separately with the matching profile and
-   the chosen flags. Verify both negotiated paths and both pending queues
-   before enabling any client. Keep legacy readers on their own instance if
-   they need snapshot tools.
+3. Configure either the dedicated isolated bridge or the second profile
+   on a mixed bridge. Keep ordinary readers on a separate full-tool MCP
+   process. Verify both negotiated paths, both pending queues and ordinary
+   read access before enabling any client.
 4. For rollback, disable bridge issuance first, end active turns and allow
    outstanding tickets to expire. Reconcile all pending v2 proposals before
    replacing any service or restoring legacy read access.

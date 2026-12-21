@@ -46,6 +46,7 @@ import time
 import unicodedata
 import uuid
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -617,13 +618,14 @@ def hermes_data_dir():
     return HERMES_DATA_DIR if HERMES_DATA_DIR and hermes_data_dir_error(HERMES_DATA_DIR) is None else None
 
 
-def profile_config_path() -> str:
+def profile_config_path(profile=None) -> str:
     """config.yaml des Profils, wie kore-doctor sie findet: <Hermes-Ordner>/config.yaml fuer das
     Profil `default`, sonst <Hermes-Ordner>/profiles/<Profil>/config.yaml. Der Hermes-Ordner ist
     KORE_HERMES_DATA_DIR, sonst <HOME>/.hermes."""
     base = hermes_data_dir() or os.path.join(HOME, ".hermes")
-    if PROFILE != "default":
-        base = os.path.join(base, "profiles", PROFILE)
+    profile = PROFILE if profile is None else profile
+    if profile != "default":
+        base = os.path.join(base, "profiles", profile)
     return os.path.join(base, "config.yaml")
 
 
@@ -769,25 +771,98 @@ def inline_shell_config_error(text: str):
     return None
 
 
-def profile_inline_shell_error():
+def profile_inline_shell_error(profile=None, *, required=False):
     """Startsperre fuer skills.inline_shell im Profil der Bridge; None, wenn sicher aus."""
-    path = profile_config_path()
+    path = profile_config_path(profile)
     try:
         with open(path, encoding="utf-8-sig") as handle:
             text = handle.read()
     except FileNotFoundError:
-        return None  # keine config.yaml: Hermes-Standard, inline_shell aus
+        return "missing Hermes profile configuration" if required else None
     except (OSError, UnicodeDecodeError):
         return f"skills.inline_shell cannot be checked: {path} is not readable"
     error = inline_shell_config_error(text)
     return f"{error} ({path})" if error else None
 
 
+def _check_profile_pair(name):
+    if (not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}", name)
+            or name.casefold() in ("default", PROFILE.casefold())):
+        raise HermesProfileUnsafe("KORE_HERMES_ISOLATED_PROFILE must be a distinct named profile")
+    first = profile_config_path()
+    second = profile_config_path(name)
+    for config in (first, second):
+        if (not os.path.isfile(config) or os.path.islink(config)
+                or os.path.islink(os.path.dirname(config))):
+            raise HermesProfileUnsafe("separate, readable Hermes profile configurations required")
+    for filename in ("config.yaml", "state.db"):
+        left, right = (os.path.join(os.path.dirname(config), filename) for config in (first, second))
+        if (os.path.islink(left) or os.path.islink(right)
+                or (os.path.exists(left) and os.path.exists(right) and os.path.samefile(left, right))):
+            raise HermesProfileUnsafe("Hermes profiles must not share configuration or state")
+    for profile in (PROFILE, name):
+        if error := profile_inline_shell_error(profile, required=True):
+            raise HermesProfileUnsafe(error)
+
+
+def _secondary_profile():
+    """Bind the pair before any mixed run. A disabled secondary remains addressable for maintenance."""
+    configured = os.environ.get("KORE_HERMES_ISOLATED_PROFILE")
+    root = SESSION_LEDGER.state_dir
+    directory = os.path.join(root, "isolated")
+    path = os.path.join(directory, "profiles.json")
+    with SESSION_LEDGER._lock:
+        try:
+            if os.path.islink(directory) or os.path.islink(path):
+                raise HermesProfileUnsafe("unsafe isolated state directory")
+            if os.path.exists(directory):
+                pair, problem = _read_state_json(path)
+                if (problem or not pair or pair.get("primary") != PROFILE or not pair.get("secondary")
+                        or (configured is not None and configured != pair["secondary"])):
+                    raise HermesProfileUnsafe("Hermes profile binding missing or changed")
+                name = pair["secondary"]
+                if configured is None and isolated_enabled():
+                    raise HermesProfileUnsafe("KORE_HERMES_ISOLATED_PROFILE is required after migration")
+                _check_profile_pair(name)
+            elif configured is None and SESSION_LEDGER.secondary is None:
+                return None
+            else:
+                if SESSION_LEDGER.secondary is not None:
+                    raise HermesProfileUnsafe("missing isolated state directory")
+                name = configured
+                _check_profile_pair(name)
+                os.makedirs(root, mode=pairing.STATE_DIR_MODE, exist_ok=True)
+                _write_state_json(directory, "profiles.json", {"primary": PROFILE, "secondary": name})
+                _write_state_json(directory, SESSION_LEDGER_FILE,
+                                  {"version": SESSION_LEDGER_VERSION, "profile": name, "sessions": {}})
+            ledger_path = os.path.join(directory, SESSION_LEDGER_FILE)
+            if not os.path.isfile(ledger_path) or os.path.islink(ledger_path):
+                raise HermesProfileUnsafe("missing isolated session ledger")
+            if SESSION_LEDGER.secondary is None:
+                ledger = SessionLedger(directory, profile=name)
+                ledger.session_ids("health")  # fail closed before using a damaged or mismatched ledger
+                SESSION_LEDGER.secondary = (name, ledger)
+            if SESSION_LEDGER.secondary[0] != name:
+                raise HermesProfileUnsafe("Hermes binding changed during operation")
+            return SESSION_LEDGER.secondary
+        except OSError as error:
+            raise HermesProfileUnsafe("cannot verify Hermes profile binding") from error
+
+
+def _isolated_route():
+    secondary = _secondary_profile()
+    if secondary is None:
+        return PROFILE, SESSION_LEDGER
+    if not isolated_enabled() or os.environ.get("KORE_HERMES_ISOLATED_PROFILE") != secondary[0]:
+        raise HermesProfileUnsafe("isolated profile disabled")
+    return secondary
+
+
 def require_safe_profile() -> None:
     """Vor jedem Hermes-Lauf: dieselbe Pruefung wie beim Start, frisch von der Platte (eine kleine
     Datei, zeilenweise). Wird das Profil nach dem Start unsicher, startet kein Lauf mehr; die
     Ursache (ohne Geheimnis) steht im Journal, nie in der Antwort."""
-    if (error := profile_inline_shell_error()) is not None:
+    if (error := profile_inline_shell_error(required=SESSION_LEDGER.secondary is not None)) is not None:
         try:
             print(f"kore-profile-unsafe {error}", file=sys.stderr, flush=True)
         except Exception:
@@ -828,7 +903,13 @@ def runtime_configuration_error():
         return str(error)
     if not PLAN_ORIGIN_PRINCIPAL:
         return "KORE_PLAN_ORIGIN_PRINCIPAL must be configured before the bridge can start"
-    return plan_origin_configuration_error()
+    if error := plan_origin_configuration_error():
+        return error
+    try:
+        _secondary_profile()
+    except HermesProfileUnsafe as error:
+        return str(error)
+    return None
 
 
 def hermes_child_env(parent_env=None) -> dict:
@@ -874,7 +955,7 @@ def _inside_git_worktree(path: str) -> bool:
 
 
 @contextmanager
-def hermes_working_dir():
+def hermes_working_dir(*, isolated=False):
     """Frischer, leerer, privater Arbeitsordner (0700) fuer genau einen Hermes-Lauf; danach weg.
 
     Nie HOME: Hermes laedt AGENTS.md/CLAUDE.md/.cursorrules/.hermes.md aus dem Arbeitsordner (bei
@@ -893,7 +974,7 @@ def hermes_working_dir():
     dann sichtbar, statt fremde Dateien zu laden).
     """
     base = hermes_work_base()
-    stable = os.path.join(base, "chat")
+    stable = os.path.join(base, "isolated-chat" if isolated else "chat")
     if not _inside_git_worktree(base):
         try:
             os.makedirs(stable, mode=0o700, exist_ok=True)
@@ -2212,8 +2293,9 @@ def _isolated_tag(conversation_id, client_message_id):
     return _session_signature("isolated-request", conversation_id, client_message_id)
 
 
-def _isolated_seal(tag, scope, sid, expected):
-    return _session_signature(f"isolated-{scope}-{expected}", tag, sid)
+def _isolated_seal(tag, scope, sid, expected, profile=None):
+    domain = f"isolated-{scope}-{expected}"
+    return _session_signature(f"{domain}-{profile}" if profile else domain, tag, sid)
 
 
 class SessionLedger:
@@ -2221,9 +2303,12 @@ class SessionLedger:
 
     Nur dieser Prozess schreibt; der Inhalt liegt nach dem ersten Lesen im Speicher, jede Aenderung schreibt die
     ganze Datei. Hoechstens `SESSION_LEDGER_MAX_ENTRIES` Eintraege: darueber fallen die am laengsten unbenutzten
-    heraus (Journal). Keine Methode wirft: ein Schreibfehler steht im Journal, der Turn laeuft weiter."""
+    heraus (Journal). Ein Schreibfehler steht im Journal. Ein defektes zweites Sitzungsbuch sperrt
+    das isolierte Profil, damit es keine Bestaetigung fuer verlorene Zuordnungen gibt."""
 
-    def __init__(self, state_dir: str, max_entries: int = SESSION_LEDGER_MAX_ENTRIES):
+    def __init__(self, state_dir: str, max_entries: int = SESSION_LEDGER_MAX_ENTRIES, *, profile=None):
+        self.profile = profile
+        self.secondary = None
         self.state_dir = state_dir
         self.path = os.path.join(state_dir, SESSION_LEDGER_FILE)
         self.max_entries = max_entries
@@ -2240,12 +2325,17 @@ class SessionLedger:
 
     def _read(self) -> dict:
         data, problem = _read_state_json(self.path)
+        if self.profile and data is None:
+            raise HermesProfileUnsafe("unreadable isolated session ledger")
         if data is None:
             if problem is not None:
                 journal_bridge_state("session-ledger-reset", reason=problem)
             return {}
         sessions = data.get("sessions")
-        if data.get("version") != SESSION_LEDGER_VERSION or not isinstance(sessions, dict):
+        if (data.get("version") != SESSION_LEDGER_VERSION or not isinstance(sessions, dict)
+                or data.get("profile") != self.profile):
+            if self.profile:
+                raise HermesProfileUnsafe("invalid isolated session ledger binding")
             journal_bridge_state("session-ledger-reset", reason="malformed")
             return {}
         entries, skipped = {}, 0
@@ -2261,9 +2351,11 @@ class SessionLedger:
                 tag, expected, seal = proof
                 if (TOKEN and isinstance(tag, str) and tag.isascii() and len(tag) == _SESSION_SIGNATURE_LENGTH
                         and type(expected) is int and expected in (0, 1, 2)
-                        and seal == _isolated_seal(tag, scope, sid, expected)):
+                        and seal == _isolated_seal(tag, scope, sid, expected, self.profile)):
                     self._isolated[sid] = tuple(proof)
         if skipped:
+            if self.profile:
+                raise HermesProfileUnsafe("invalid isolated session ledger entries")
             journal_bridge_state("session-ledger-skipped", count=skipped)
         return entries
 
@@ -2274,7 +2366,8 @@ class SessionLedger:
             rows[sid]["isolated"] = proof
         try:
             _write_state_json(self.state_dir, SESSION_LEDGER_FILE,
-                              {"version": SESSION_LEDGER_VERSION, "sessions": rows})
+                              {"version": SESSION_LEDGER_VERSION, "sessions": rows,
+                               **({"profile": self.profile} if self.profile else {})})
         except Exception as error:
             journal_bridge_state("session-ledger-write-failed", error=type(error).__name__)
             return False
@@ -2332,12 +2425,12 @@ class SessionLedger:
             now = datetime.now(timezone.utc).replace(microsecond=0)
             for sid in owned:
                 entries[sid] = (scope, now)
-                self._isolated[sid] = (tag, expected, _isolated_seal(tag, scope, sid, expected))
+                self._isolated[sid] = (tag, expected, _isolated_seal(tag, scope, sid, expected, self.profile))
             self._trim_locked()
             if not self._save_locked():
                 for sid in owned:
                     if sid in entries:
-                        self._isolated[sid] = (tag, 0, _isolated_seal(tag, scope, sid, 0))
+                        self._isolated[sid] = (tag, 0, _isolated_seal(tag, scope, sid, 0, self.profile))
 
     def isolated_groups(self, tags):
         with self._lock:
@@ -2682,8 +2775,11 @@ def _run_hermes_attempt(args, prompt_bytes, on_delta, on_process, timeout=None):
                 on_delta(delta)
 
     require_safe_profile()
+    separate = args[2] != PROFILE
+    if separate and args[2] != _isolated_route()[0]:
+        raise HermesProfileUnsafe("isolated profile changed")
     try:
-        with hermes_working_dir() as cwd:
+        with hermes_working_dir(isolated=separate) as cwd:
             process = _run_process_bounded(
                 args,
                 cwd=cwd,
@@ -2762,6 +2858,7 @@ def run_turn(message: str, *, scope: str, conversation_id, session_ref, context,
     prompt_bytes = prompt.encode("utf-8")
     toolsets = toolsets_for(scope, origin_ticket is not None, health_web=health_web)
     isolated = isolated or bool(scoped_context and "plan_swap_v1" in scoped_context)
+    profile, ledger = _isolated_route() if isolated else (PROFILE, SESSION_LEDGER)
     if isolated:
         toolsets = ("kore",) if origin_ticket is not None else ("skills",)
         session_ref = None
@@ -2778,7 +2875,7 @@ def run_turn(message: str, *, scope: str, conversation_id, session_ref, context,
     def run(resume):
         return _run_hermes_once(
             hermes_args(
-                profile=PROFILE,
+                profile=profile,
                 scope=scope,
                 toolsets=toolsets,
                 run_budget_s=run_budget_seconds(),
@@ -2800,14 +2897,14 @@ def run_turn(message: str, *, scope: str, conversation_id, session_ref, context,
     ):
         # Verfall oder Loeschen: im selben Turn neu beginnen statt 502.
         context_state, reset_reason = "reset", "expired"
-        SESSION_LEDGER.remove((resume_id,))
+        ledger.remove((resume_id,))
         process, stream, error_code, streamed = run(None)
 
     isolated_ids = [getattr(stream, "session_id", None)]
     failure = None
     if error_code is not None:
         if isolated_tag and isolated_ids[0]:
-            SESSION_LEDGER.record_isolated(isolated_tag, scope, isolated_ids, False)
+            ledger.record_isolated(isolated_tag, scope, isolated_ids, False)
         return TurnOutcome(
             reply=redact_plan_origin_ticket("".join(streamed), origin_ticket),
             used_kore=health and bool(scoped_context),
@@ -2829,10 +2926,10 @@ def run_turn(message: str, *, scope: str, conversation_id, session_ref, context,
             ).encode()
             if len(correction) <= prompt_transport_limit():
                 if isolated_tag:
-                    SESSION_LEDGER.record_isolated(isolated_tag, scope, isolated_ids, False)
+                    ledger.record_isolated(isolated_tag, scope, isolated_ids, False)
                 elif stream.session_id is not None:
-                    SESSION_LEDGER.touch(stream.session_id, scope)
-                args = hermes_args(profile=PROFILE, scope=scope, toolsets=toolsets,
+                    ledger.touch(stream.session_id, scope)
+                args = hermes_args(profile=profile, scope=scope, toolsets=toolsets,
                                    run_budget_s=remaining - RUN_BUDGET_MARGIN_S, max_turns="1")
                 _, retry, failure, _ = _run_hermes_attempt(
                     adapted_hermes_args(args), correction, None, on_process, timeout=remaining)
@@ -2844,11 +2941,11 @@ def run_turn(message: str, *, scope: str, conversation_id, session_ref, context,
                     if fenced and _unfenced_swap(fenced[1], swap) == key:
                         reply = retry.reply
     if isolated_tag:
-        SESSION_LEDGER.record_isolated(isolated_tag, scope, isolated_ids,
+        ledger.record_isolated(isolated_tag, scope, isolated_ids,
                                        failure is None)
     elif stream.session_id is not None:
         # Auch die Tages-Anpassung (ohne Chat-ID) legt eine Hermes-Session an: ins Sitzungsbuch damit.
-        SESSION_LEDGER.touch(stream.session_id, scope)
+        ledger.touch(stream.session_id, scope)
     session = None
     if not isolated and conversation_id is not None and stream.session_id is not None:
         try:
@@ -3293,12 +3390,14 @@ TURNS = TurnStore()
 
 
 def validate_turn_prompt(message: str, scope: str, context, origin_ticket,
-                         health_web: bool = False) -> None:
+                         health_web: bool = False, isolated=False) -> None:
     """Vor dem 202: dieselben Pruefungen, die run_turn vor dem Start macht, damit 413/503 als
     Antwort auf den POST kommen und nicht als Turn-Ende."""
     if PROMPT_TRANSPORT != "stdin":
         raise PromptTransportUnavailable("the turn path only sends prompts over stdin")
     require_safe_profile()
+    if isolated:
+        _isolated_route()
     health = scope == "health"
     validate_prompt_payload(
         build_prompt(message, context if health else None, health, origin_ticket=origin_ticket,
@@ -3318,6 +3417,10 @@ def _turn_worker(store: TurnStore, turn: Turn, *, message, context, session_ref,
         if key is None:
             store.finish(turn, None, failure_class="forget")
             return
+        if tag:
+            _, target_ledger = _isolated_route()
+            if target_ledger is not ledger and target_ledger.isolated_groups([tag])[0].get(tag):
+                raise ValueError("duplicate isolated request")
         outcome = run_turn(
             message,
             **({"isolated_tag": tag} if tag else {}),
@@ -3402,17 +3505,49 @@ def _kore_source(scope: str) -> str:
     return f"kore-{scope}"
 
 
+# Bound per call chain, never a global switch. A title lookup on a concurrent chat must
+# keep using the ordinary profile even while maintenance is visiting the isolated profile.
+_SESSION_ROUTE = ContextVar("session_route", default=None)
+
+
+@contextmanager
+def _session_route(profile, deadline):
+    token = _SESSION_ROUTE.set((profile, deadline))
+    try:
+        yield
+    finally:
+        _SESSION_ROUTE.reset(token)
+
+
+def _maintenance_routes():
+    secondary = _secondary_profile()
+    return [(PROFILE, SESSION_LEDGER)] + ([secondary] if secondary else [])
+
+
 def run_hermes_sessions(args, output_limit: int = MAX_OUTPUT_BYTES, timeout=None):
     """`hermes -p <Profil> sessions …` begrenzt; None, wenn der Lauf nicht sauber endete."""
+    profile, deadline = _SESSION_ROUTE.get() or (PROFILE, None)
+    separate = profile != PROFILE
+    limit = SESSION_CLI_TIMEOUT_S if timeout is None else timeout
     try:
-        with hermes_working_dir() as cwd:
+        if separate:
+            secondary = _secondary_profile()
+            if secondary is None or secondary[0] != profile:
+                return None
+        if deadline is not None:
+            limit = min(limit, deadline - time.monotonic())
+            if limit <= 0:
+                return None
+        with hermes_working_dir(isolated=separate) as cwd:
             return _run_process_bounded(
-                [HERMES, "-p", PROFILE, "sessions", *args],
+                [HERMES, "-p", profile, "sessions", *args],
                 cwd=cwd,
                 env=hermes_child_env(),
-                timeout=SESSION_CLI_TIMEOUT_S if timeout is None else timeout,
+                timeout=limit,
                 output_limit=output_limit,
             )
+    except HermesProfileUnsafe:
+        return None
     except (OSError, subprocess.TimeoutExpired, HermesOutputLimitExceeded, HermesInvocationError):
         return None
 
@@ -3596,14 +3731,12 @@ def forget_session_chain(hermes_session_id: str, scope: str, counts: dict, outco
         counts[outcomes[sid]] += 1
 
 
-def _forget_ledger_outcomes(outcomes: dict) -> None:
+def _forget_ledger_outcomes(ledger, outcomes: dict) -> None:
     """Traegt geloeschte und Hermes unbekannte Sessions aus dem Sitzungsbuch aus (einmal je Lauf)."""
-    SESSION_LEDGER.remove(sid for sid, result in outcomes.items() if result != "failed")
+    ledger.remove(sid for sid, result in outcomes.items() if result != "failed")
 
 
-def _forget_isolated(conversation_id, requests, deadline, counts, outcomes):
-    tags = [_isolated_tag(conversation_id, mid) for mid in requests]
-    groups, known = SESSION_LEDGER.isolated_groups(tags)
+def _forget_isolated(tags, groups, known, deadline, counts, outcomes):
     confirmed = True
     for tag in tags:
         rows = groups.get(tag, [])
@@ -3669,65 +3802,94 @@ def _forget_locked(store, scope, conversation_id, sessions, isolated_requests, a
     counts = _forget_counts()
     counts["failed"] = active
     deadline = time.monotonic() + FORGET_BUDGET_S
-    outcomes = {}
     if scope is not None:
         store.drop(scope=scope)
-        try:
-            for kore_scope in FORGET_SCOPES[scope]:
-                for sid in SESSION_LEDGER.session_ids(kore_scope):
-                    if sid in outcomes:
-                        continue
-                    if time.monotonic() > deadline:
-                        counts["failed"] += 1
-                        outcomes[sid] = "failed"
-                        continue
-                    forget_session_chain(sid, kore_scope, counts, outcomes)
-                if time.monotonic() > deadline:
-                    counts["failed"] += 1
-                    continue
-                listing = scope_session_ids(kore_scope)
-                if listing is None:
-                    counts["failed"] += 1
-                    continue
-                ids, hidden = listing
-                counts["failed"] += hidden
-                # Schon ueber das Buch geloeschte nicht noch einmal; Gescheiterte zaehlen je Quelle wie bisher.
-                ids = [sid for sid in ids if outcomes.get(sid) not in ("deleted", "not_found")]
-                for position, sid in enumerate(ids):
-                    if time.monotonic() > deadline:
-                        counts["failed"] += len(ids) - position
-                        break
-                    outcomes[sid] = delete_listed_session(sid, kore_scope)
-                    counts[outcomes[sid]] += 1
-        finally:
-            _forget_ledger_outcomes(outcomes)
-        return counts
-
-    if isolated_requests and not any(
+    elif isolated_requests and not any(
             verify_session(ref, ref.partition(":")[0], conversation_id) for ref in sessions or ()):
         store.drop(conversation_id=conversation_id, isolated_requests=set(isolated_requests))
     else:
         store.drop(conversation_id=conversation_id)
     try:
-        for ref in dict.fromkeys(sessions or ()):
+        routes = _maintenance_routes()
+    except HermesProfileUnsafe:
+        counts["failed"] += 1
+        if isolated_requests:
+            counts["isolated_confirmed"] = False
+        return counts
+    tags = [_isolated_tag(conversation_id, mid) for mid in isolated_requests or ()]
+    remaining = set(tags)
+    confirmed = True
+    for profile, ledger in routes:
+        with _session_route(profile, deadline):
+            if scope is not None:
+                _forget_scope(ledger, scope, counts, deadline)
+                continue
+            outcomes = {}
+            try:
+                if ledger is SESSION_LEDGER:
+                    _forget_signed(conversation_id, sessions, counts, outcomes, deadline)
+                if tags and not active:
+                    groups, known = ledger.isolated_groups(tags)
+                    bound = [tag for tag in tags if groups.get(tag)]
+                    if not remaining.issuperset(bound):
+                        confirmed = False
+                    remaining.difference_update(bound)
+                    if not _forget_isolated(bound, groups, known, deadline, counts, outcomes):
+                        confirmed = False
+            finally:
+                _forget_ledger_outcomes(ledger, outcomes)
+    if tags:
+        counts["isolated_confirmed"] = confirmed and not remaining and counts["failed"] == 0
+    return counts
+
+
+def _forget_scope(ledger, scope, counts, deadline):
+    outcomes = {}
+    try:
+        for kore_scope in FORGET_SCOPES[scope]:
+            for sid in ledger.session_ids(kore_scope):
+                if sid in outcomes:
+                    continue
+                if time.monotonic() > deadline:
+                    counts["failed"] += 1
+                    outcomes[sid] = "failed"
+                    continue
+                forget_session_chain(sid, kore_scope, counts, outcomes)
             if time.monotonic() > deadline:
                 counts["failed"] += 1
                 continue
-            ref_scope = ref.partition(":")[0]
-            hermes_session_id = verify_session(ref, ref_scope, conversation_id)
-            if hermes_session_id is None:
+            listing = scope_session_ids(kore_scope)
+            if listing is None:
                 counts["failed"] += 1
                 continue
-            # Je Referenz eigene Ergebnisse: jede signierte Referenz zaehlt wie bisher fuer sich.
-            ref_outcomes = {}
-            forget_session_chain(hermes_session_id, ref_scope, counts, ref_outcomes)
-            outcomes.update(ref_outcomes)
-        if isolated_requests:
-            counts["isolated_confirmed"] = _forget_isolated(
-                conversation_id, isolated_requests, deadline, counts, outcomes)
+            ids, hidden = listing
+            counts["failed"] += hidden
+            # Schon ueber das Buch geloeschte nicht noch einmal; Gescheiterte zaehlen je Quelle wie bisher.
+            ids = [sid for sid in ids if outcomes.get(sid) not in ("deleted", "not_found")]
+            for position, sid in enumerate(ids):
+                if time.monotonic() > deadline:
+                    counts["failed"] += len(ids) - position
+                    break
+                outcomes[sid] = delete_listed_session(sid, kore_scope)
+                counts[outcomes[sid]] += 1
     finally:
-        _forget_ledger_outcomes(outcomes)
-    return counts
+        _forget_ledger_outcomes(ledger, outcomes)
+
+
+def _forget_signed(conversation_id, sessions, counts, outcomes, deadline):
+    for ref in dict.fromkeys(sessions or ()):
+        if time.monotonic() > deadline:
+            counts["failed"] += 1
+            continue
+        ref_scope = ref.partition(":")[0]
+        hermes_session_id = verify_session(ref, ref_scope, conversation_id)
+        if hermes_session_id is None:
+            counts["failed"] += 1
+            continue
+        # Je Referenz eigene Ergebnisse: jede signierte Referenz zaehlt wie bisher fuer sich.
+        ref_outcomes = {}
+        forget_session_chain(hermes_session_id, ref_scope, counts, ref_outcomes)
+        outcomes.update(ref_outcomes)
 
 
 def prune_expired(store=None):
@@ -3737,31 +3899,45 @@ def prune_expired(store=None):
     Rueckgabe: Zaehler oder None (uebersprungen, wird bald erneut versucht)."""
     store = TURNS if store is None else store
     counts = _forget_counts()
-    outcomes = {}
     cutoff = datetime.now(timezone.utc) - timedelta(days=SESSION_RETENTION_DAYS)
     with _SESSION_MAINTENANCE_LOCK:
         if store.active_count():
             return None
+        deadline = time.monotonic() + FORGET_BUDGET_S
         try:
-            for scope in ("general", "health"):
-                for sid in SESSION_LEDGER.session_ids(scope, used_before=cutoff):
-                    if store.active_count():
-                        return None
-                    forget_session_chain(sid, scope, counts, outcomes)
-                ids = expired_session_ids(scope)
-                if ids is None:
-                    counts["failed"] += 1
-                    continue
-                for sid in ids:
-                    if outcomes.get(sid) in ("deleted", "not_found"):
-                        continue
-                    if store.active_count():
-                        return None
-                    outcomes[sid] = delete_listed_session(sid, scope)
-                    counts[outcomes[sid]] += 1
-        finally:
-            _forget_ledger_outcomes(outcomes)
+            routes = _maintenance_routes()
+        except HermesProfileUnsafe:
+            counts["failed"] += 1
+            return counts
+        for profile, ledger in routes:
+            with _session_route(profile, deadline):
+                if not _prune_ledger(ledger, store, cutoff, counts):
+                    return None
     return counts
+
+
+def _prune_ledger(ledger, store, cutoff, counts):
+    outcomes = {}
+    try:
+        for scope in ("general", "health"):
+            for sid in ledger.session_ids(scope, used_before=cutoff):
+                if store.active_count():
+                    return False
+                forget_session_chain(sid, scope, counts, outcomes)
+            ids = expired_session_ids(scope)
+            if ids is None:
+                counts["failed"] += 1
+                continue
+            for sid in ids:
+                if outcomes.get(sid) in ("deleted", "not_found"):
+                    continue
+                if store.active_count():
+                    return False
+                outcomes[sid] = delete_listed_session(sid, scope)
+                counts[outcomes[sid]] += 1
+    finally:
+        _forget_ledger_outcomes(ledger, outcomes)
+    return True
 
 
 class RetentionSchedule:
@@ -4246,7 +4422,7 @@ class Handler(BaseHTTPRequestHandler):
             origin_ticket = origin_ticket_for(scope, conversation_id)
         try:
             validate_turn_prompt(message, scope, context, origin_ticket,
-                                 health_web=health_web_requested(data))
+                                 health_web=health_web_requested(data), isolated=isolated)
         except PromptTransportUnavailable:
             self._send_turn_error("transport_unavailable")
             return
