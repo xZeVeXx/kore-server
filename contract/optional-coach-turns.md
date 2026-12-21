@@ -29,8 +29,8 @@ Provision distinct profile directories, regular config.yaml files with
 credentials. Confirm the effective tools, memory and preload settings using
 synthetic requests. These operator checks remain mandatory.
 
-Ordinary chat, its v1 tickets, title lookup and daily adjustment keep the
-original profile. Its MCP retains the usual read tools. Isolated turns,
+Ordinary chat, its v1 tickets, title lookup, daily adjustment and explicitly
+personalized plan edits keep the original profile. Its MCP retains the usual read tools. Isolated turns,
 including swap corrections, use the second profile and a separate working
 directory. The optional v2 route requires a separate proposal-only MCP
 process in that profile. A failed isolated attempt never retries on the
@@ -50,6 +50,38 @@ To disable isolated traffic, turn off the isolated and v2 flags first.
 Retain both profiles and their files for cleanup. The bridge can then omit
 the secondary environment setting and still route maintenance using the
 saved binding. Re-enabling isolated traffic requires the original binding.
+
+## Personalized plan edits
+
+Enable `KORE_PLAN_MEMORY_V1=1` for `plan_memory_v1`. Enabling
+`KORE_PLAN_ORIGIN_V2=1` at the same time blocks startup. If isolated
+requests are also enabled, a distinct isolated profile is mandatory.
+The primary profile must have its own readable configuration with inline
+shell disabled. Verify the effective memory provider and tool list separately.
+
+Send top-level `plan_memory_v1: true` only with personalized health consent.
+Choose exactly one target from the complete current library.
+
+- For an existing template send `context.coach_template_target_v1`, including
+  an optional restricted scope as described below.
+- For an exercise swap also require `plan_swap_v1` in capabilities and send
+  the top-level swap object described below. Keep `KORE_PLAN_SWAP_V1=1`.
+  With isolation disabled, a swap without explicit plan memory is rejected.
+
+Omit session references, isolated flags, details and origin flags. Do not
+request web access. Each request starts fresh on the primary profile with
+only `skills,memory`. It returns an inline fenced answer without a ticket
+or resumable session. A format correction stays on the same profile.
+Remembered preferences never replace the phone's current plan, local
+comparison or user confirmation. A request without the explicit flag never
+acquires plan memory through this extension. Data questions retain their
+separate isolated route.
+
+Include these request UUIDs in `isolated_requests` for targeted deletion,
+including after a restart. This covers the primary Hermes sessions and
+their correction attempts. It does not erase provider memory or prove
+that a third-party provider stored nothing. The prompt asks for read-only
+use. The toolset allowlist alone cannot enforce read-only provider behavior.
 
 ## Targeted deletion
 
@@ -84,14 +116,16 @@ Enable `KORE_PLAN_SWAP_V1=1` alongside isolation. Send a top-level
 `plan_swap_v1` object containing exactly `version: 1`,
 `operation: "replace_exercise"`, `plan_id`, `session_id`, `exercise_id` and
 `base_plan_fingerprint`. Require a complete health-context plan library with
-counts and at most eight plans. Use an isolated turn without a ticket. The
+counts and at most eight plans. Use an isolated turn without a ticket unless
+the explicit personalized mode above is selected. The
 single fenced `kore-plan-swap` answer copies those six fields and adds
 `client_message_id` and `exercise_key`. The app checks the selected target,
 catalog, current state, permitted changes and user confirmation locally.
 
 ## Selected template
 
-For a health turn with either `coach_isolated_v1: true` or `plan_origin_v2: true`,
+For a health turn with exactly one of `coach_isolated_v1: true`, `plan_memory_v1: true`
+or `plan_origin_v2: true`,
 send `context.coach_template_target_v1` with `plan_id` (canonical lowercase
 UUID) and `base_plan_fingerprint` (lowercase sha256). Both must match the same
 entry in a complete library. Never mix with details, swaps or web search.

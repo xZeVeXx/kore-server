@@ -452,18 +452,30 @@ def isolated_enabled():
     return os.environ.get("KORE_COACH_ISOLATED_V1") == "1"
 
 
+def plan_memory_conflict():
+    return os.environ.get("KORE_PLAN_MEMORY_V1") == "1" and os.environ.get("KORE_PLAN_ORIGIN_V2") == "1"
+
+
+def plan_memory_enabled():
+    return os.environ.get("KORE_PLAN_MEMORY_V1") == "1" and not plan_memory_conflict()
+
+
 def capabilities_payload() -> dict:
     """Machine-readable contract so clients never infer a privacy boundary from deployment age."""
     capabilities = list(BRIDGE_CAPABILITIES)
     if isolated_enabled():
-        capabilities.extend(("coach_isolated_v1", "isolated_forget_v1"))
+        capabilities.append("coach_isolated_v1")
         if os.environ.get("KORE_COACH_DETAILS_V1") == "1":
             capabilities.append("coach_details_v1")
-    if isolated_enabled() and os.environ.get("KORE_PLAN_SWAP_V1") == "1":
+    if isolated_enabled() or plan_memory_enabled():
+        capabilities.append("isolated_forget_v1")
+    if plan_memory_enabled():
+        capabilities.append("plan_memory_v1")
+    if (isolated_enabled() or plan_memory_enabled()) and os.environ.get("KORE_PLAN_SWAP_V1") == "1":
         capabilities.append("plan_swap_v1")
     if plan_origin_configured():
         capabilities.append("plan_origin_v1")
-        if isolated_enabled() and os.environ.get("KORE_PLAN_ORIGIN_V2") == "1":
+        if isolated_enabled() and os.environ.get("KORE_PLAN_ORIGIN_V2") == "1" and not plan_memory_conflict():
             capabilities.append("plan_origin_v2")
     if PROMPT_TRANSPORT == "stdin":
         capabilities.append("stdin_prompt_transport_v1")
@@ -858,6 +870,15 @@ def _isolated_route():
     return secondary
 
 
+def _check_plan_memory_profile():
+    if not plan_memory_enabled() or profile_inline_shell_error(required=True):
+        raise HermesProfileUnsafe("plan memory requires a configured primary profile")
+    secondary = _secondary_profile()
+    if isolated_enabled() and secondary is None:
+        raise HermesProfileUnsafe("plan memory and isolated turns require different profiles")
+    return secondary
+
+
 def require_safe_profile() -> None:
     """Vor jedem Hermes-Lauf: dieselbe Pruefung wie beim Start, frisch von der Platte (eine kleine
     Datei, zeilenweise). Wird das Profil nach dem Start unsicher, startet kein Lauf mehr; die
@@ -905,8 +926,13 @@ def runtime_configuration_error():
         return "KORE_PLAN_ORIGIN_PRINCIPAL must be configured before the bridge can start"
     if error := plan_origin_configuration_error():
         return error
+    if plan_memory_conflict():
+        return "KORE_PLAN_MEMORY_V1 and KORE_PLAN_ORIGIN_V2 cannot be enabled together"
     try:
-        _secondary_profile()
+        if plan_memory_enabled():
+            _check_plan_memory_profile()
+        else:
+            _secondary_profile()
     except HermesProfileUnsafe as error:
         return str(error)
     return None
@@ -1393,6 +1419,16 @@ def consent_contract_error(data, require_health: bool = False):
     allowed = data["health_context_allowed"]
     if require_health and not allowed:
         return 403, {"error": "Health-Kontext ist nicht freigegeben"}
+    if "plan_memory_v1" in data:
+        if (data["plan_memory_v1"] is not True or not plan_memory_enabled() or require_health
+                or not allowed or data.get(HEALTH_WEB_FIELD) is True
+                or not valid_conversation_id(data.get("client_message_id"))
+                or not valid_conversation_id(data.get("conversation_id"))
+                or not isinstance(data.get("context"), dict)
+                or ("coach_template_target_v1" in data["context"]) == ("plan_swap_v1" in data)
+                or {"coach_details_v1", "coach_isolated_v1", "plan_origin_v2", "session",
+                    "origin_ticket", "plan_origin_v1"} & data.keys()):
+            return 400, {"error": "plan_memory_v1"}
     if "coach_template_target_v1" in data:
         return 400, {"error": "coach_template_target_v1"}
     if "coach_details_v1" in data and (
@@ -1407,7 +1443,7 @@ def consent_contract_error(data, require_health: bool = False):
             or require_health or not valid_conversation_id(data.get("client_message_id"))):
         return 400, {"error": "coach_isolated_v1"}
     if "plan_origin_v2" in data and (
-            not isolated_enabled() or require_health or data["plan_origin_v2"] is not True
+            not isolated_enabled() or require_health or plan_memory_conflict() or data["plan_origin_v2"] is not True
             or os.environ.get("KORE_PLAN_ORIGIN_V2") != "1" or not plan_origin_configured()
             or not complete_plan_library(data.get("context"))
             or not allowed or data.get(HEALTH_WEB_FIELD) is True
@@ -1425,11 +1461,13 @@ def consent_contract_error(data, require_health: bool = False):
         if "coach_template_target_v1" in context and (
                 "plan_swap_v1" in data or "coach_details_v1" in data
                 or (data.get("plan_origin_v2") is not True and (
-                    data.get("coach_isolated_v1") is not True or not complete_plan_library(context)))):
+                    not (data.get("coach_isolated_v1") or data.get("plan_memory_v1"))
+                    or not complete_plan_library(context)))):
             return 400, {"error": "coach_template_target_v1"}
-        if {"plan_swap_v1", "coach_details_v1", "coach_isolated_v1", "plan_origin_v2"} & context.keys():
+        if {"plan_swap_v1", "coach_details_v1", "coach_isolated_v1", "plan_origin_v2",
+                "plan_memory_v1"} & context.keys():
             return 400, {"error": "reserved_context_field"}
-        if any(key in data for key in ("coach_isolated_v1", "plan_swap_v1", "plan_origin_v2")):
+        if any(key in data for key in ("coach_isolated_v1", "plan_swap_v1", "plan_origin_v2", "plan_memory_v1")):
             try:
                 if coach_details.size(context) > 65536:
                     return 413, {"error": "context_too_large"}
@@ -1622,7 +1660,8 @@ def chat_contract_error(data):
     if not valid_conversation_id(data.get("conversation_id")):
         return 400, {"error": "conversation_id ist keine kanonische kleingeschriebene UUID"}
     if "plan_swap_v1" in data and (
-            not isolated_enabled() or os.environ.get("KORE_PLAN_SWAP_V1") != "1" or "plan_origin_v2" in data
+            (not isolated_enabled() and data.get("plan_memory_v1") is not True)
+            or os.environ.get("KORE_PLAN_SWAP_V1") != "1" or "plan_origin_v2" in data
             or not data["health_context_allowed"] or health_web_requested(data)
             or not valid_conversation_id(data.get("client_message_id"))
             or not valid_swap_target(data["plan_swap_v1"], data.get("context"))):
@@ -1806,8 +1845,9 @@ PROMPT_HEADER = "[KORE-APP-NACHRICHT]"
 
 
 def build_prompt(message: str, context, health_context_allowed: bool,
-                 origin_ticket=None, health_web: bool = False) -> str:
-    body = _prompt_body(message, context, health_context_allowed, origin_ticket=origin_ticket)
+                 origin_ticket=None, health_web: bool = False, plan_memory=False) -> str:
+    body = _prompt_body(message, context, health_context_allowed, origin_ticket=origin_ticket,
+                        plan_memory=plan_memory)
     # Der Hinweis gilt nur im Health-Scope und nur fuer das Boolean true; ohne ihn bleibt der Prompt
     # Byte fuer Byte wie vor 0.13 S13b.
     if health_context_allowed is True and health_web is True:
@@ -1815,7 +1855,8 @@ def build_prompt(message: str, context, health_context_allowed: bool,
     return f"{PROMPT_HEADER}\n{body}"
 
 
-def _prompt_body(message: str, context, health_context_allowed: bool, origin_ticket=None) -> str:
+def _prompt_body(message: str, context, health_context_allowed: bool, origin_ticket=None,
+                 plan_memory=False) -> str:
     origin_instruction = plan_origin_directive(origin_ticket)
     if not health_context_allowed:
         return (
@@ -1854,13 +1895,14 @@ def _prompt_body(message: str, context, health_context_allowed: bool, origin_tic
             "[KORE-PLAN-SWAP] Return one fenced kore-plan-swap JSON block only. "
             "Copy exactly the fields of plan_swap_v1 and add only exercise_key "
             "for the replacement catalog entry. If uncertain, ask for clarification. "
-            "No full plan and no tool calls."
+            + ("No full plan." if plan_memory else "No full plan and no tool calls.")
         )
     template = context.get("coach_template_target_v1")
     if template:
         if not origin_ticket:
             origin_instruction = (
-                "Gib ausschließlich einen vollständigen kore-plan-Codeblock aus. Keine Werkzeuge."
+                "Gib ausschließlich einen vollständigen kore-plan-Codeblock aus."
+                + ("" if plan_memory else " Keine Werkzeuge.")
             )
         origin_instruction += (
             "\n[KORE-TEMPLATE-TARGET] Bearbeite ausschließlich die ausgewählte Vorlage. "
@@ -1894,6 +1936,12 @@ def _prompt_body(message: str, context, health_context_allowed: bool, origin_tic
             )
     elif context.get("plan_origin_v2") is True:
         origin_instruction += "\nNur Neuanlage. Keine bestehende Vorlage ersetzen."
+    if plan_memory:
+        origin_instruction += (
+            "\n[KORE-PLAN-MEMORY] Berücksichtige persönliche Vorlieben und Einschränkungen aus dem "
+            "Gedächtnis. Nutze nur die aktuelle App-Vorlage als Planbasis. Lies bei Bedarf nur "
+            "das Gedächtnis. Speichere nichts und gib keine Gedächtnisinhalte aus."
+        )
     safety = momentum_safety_directive(context)
     safety_suffix = f"\n\n{safety}" if safety else ""
     patterns = patterns_directive(context)
@@ -2820,7 +2868,8 @@ def _unfenced_swap(reply, target):
 
 def run_turn(message: str, *, scope: str, conversation_id, session_ref, context,
              origin_ticket, on_delta=None, max_turns: str = "6",
-             on_process=None, health_web: bool = False, isolated: bool = False, isolated_tag=None) -> TurnOutcome:
+             on_process=None, health_web: bool = False, isolated: bool = False, isolated_tag=None,
+             plan_memory=False) -> TurnOutcome:
     """Ein Coach-Turn ueber stream-json, fuer den synchronen Pfad und fuer Worker.
 
     - `origin_ticket` erzeugt der Aufrufer (`origin_ticket_for`); nur mit Ticket kommt `kore` in -t.
@@ -2847,8 +2896,23 @@ def run_turn(message: str, *, scope: str, conversation_id, session_ref, context,
     health = scope == "health"
     scoped_context = context if health else None
     health_web = health and health_web is True
+    if plan_memory:
+        if (not health or isolated or health_web or origin_ticket is not None or session_ref is not None
+                or not isolated_tag or not conversation_id or not isinstance(scoped_context, dict)
+                or ("coach_template_target_v1" in scoped_context) == ("plan_swap_v1" in scoped_context)
+                or {"plan_origin_v2", "coach_details_v1", "coach_isolated_v1"} & scoped_context.keys()):
+            raise ValueError("invalid plan memory turn")
+        if "plan_swap_v1" in scoped_context:
+            memory_swap = dict(scoped_context["plan_swap_v1"])
+            request_id = memory_swap.pop("client_message_id", None)
+            if (not valid_conversation_id(request_id) or isolated_tag != _isolated_tag(conversation_id, request_id)
+                    or not valid_swap_target(memory_swap, scoped_context)):
+                raise ValueError("invalid memory swap")
+        elif not complete_plan_library(scoped_context):
+            raise ValueError("invalid memory template")
+        _check_plan_memory_profile()
     prompt = build_prompt(message, scoped_context, health, origin_ticket=origin_ticket,
-                          health_web=health_web)
+                          health_web=health_web, plan_memory=plan_memory)
     # Der tatsaechlich uebergebene Prompt wird bytegenau geprueft. Request- oder Kontextlimits
     # allein reichen nicht, weil JSON-Huelle, Sicherheitsdirektiven und Session gemeinsam in
     # genau einer Nutzlast landen.
@@ -2857,9 +2921,11 @@ def run_turn(message: str, *, scope: str, conversation_id, session_ref, context,
     # Prozessliste noch die Platte.
     prompt_bytes = prompt.encode("utf-8")
     toolsets = toolsets_for(scope, origin_ticket is not None, health_web=health_web)
-    isolated = isolated or bool(scoped_context and "plan_swap_v1" in scoped_context)
+    isolated = isolated or bool(not plan_memory and scoped_context and "plan_swap_v1" in scoped_context)
     profile, ledger = _isolated_route() if isolated else (PROFILE, SESSION_LEDGER)
-    if isolated:
+    if plan_memory:
+        toolsets = ("skills", "memory")
+    elif isolated:
         toolsets = ("kore",) if origin_ticket is not None else ("skills",)
         session_ref = None
 
@@ -2929,6 +2995,8 @@ def run_turn(message: str, *, scope: str, conversation_id, session_ref, context,
                     ledger.record_isolated(isolated_tag, scope, isolated_ids, False)
                 elif stream.session_id is not None:
                     ledger.touch(stream.session_id, scope)
+                if plan_memory:
+                    _check_plan_memory_profile()
                 args = hermes_args(profile=profile, scope=scope, toolsets=toolsets,
                                    run_budget_s=remaining - RUN_BUDGET_MARGIN_S, max_turns="1")
                 _, retry, failure, _ = _run_hermes_attempt(
@@ -2941,13 +3009,12 @@ def run_turn(message: str, *, scope: str, conversation_id, session_ref, context,
                     if fenced and _unfenced_swap(fenced[1], swap) == key:
                         reply = retry.reply
     if isolated_tag:
-        ledger.record_isolated(isolated_tag, scope, isolated_ids,
-                                       failure is None)
+        ledger.record_isolated(isolated_tag, scope, isolated_ids, failure is None)
     elif stream.session_id is not None:
         # Auch die Tages-Anpassung (ohne Chat-ID) legt eine Hermes-Session an: ins Sitzungsbuch damit.
         ledger.touch(stream.session_id, scope)
     session = None
-    if not isolated and conversation_id is not None and stream.session_id is not None:
+    if not (isolated or plan_memory) and conversation_id is not None and stream.session_id is not None:
         try:
             session = sign_session(scope, conversation_id, stream.session_id)
         except ValueError:
@@ -3390,36 +3457,38 @@ TURNS = TurnStore()
 
 
 def validate_turn_prompt(message: str, scope: str, context, origin_ticket,
-                         health_web: bool = False, isolated=False) -> None:
+                         health_web: bool = False, isolated=False, plan_memory=False) -> None:
     """Vor dem 202: dieselben Pruefungen, die run_turn vor dem Start macht, damit 413/503 als
     Antwort auf den POST kommen und nicht als Turn-Ende."""
     if PROMPT_TRANSPORT != "stdin":
         raise PromptTransportUnavailable("the turn path only sends prompts over stdin")
     require_safe_profile()
-    if isolated:
+    if plan_memory:
+        _check_plan_memory_profile()
+    elif isolated:
         _isolated_route()
     health = scope == "health"
     validate_prompt_payload(
         build_prompt(message, context if health else None, health, origin_ticket=origin_ticket,
-                     health_web=health and health_web is True)
+                     health_web=health and health_web is True, plan_memory=plan_memory)
     )
 
 
 def _turn_worker(store: TurnStore, turn: Turn, *, message, context, session_ref, origin_ticket,
-                 health_web=False, isolated=False):
+                 health_web=False, isolated=False, plan_memory=False):
     """Ein Worker pro Turn. Die App-Verbindung spielt hier keine Rolle; beendet wird Hermes nur
     durch Stopp, Zeitlimit, Ausgabelimit oder den Aufraeum-Thread."""
     key = None
     ledger = SESSION_LEDGER
     try:
-        tag = _isolated_tag(turn.conversation_id, turn.client_message_id) if isolated else None
+        tag = _isolated_tag(turn.conversation_id, turn.client_message_id) if isolated or plan_memory else None
         key = ledger.begin_run(turn.scope, turn.conversation_id, tag=tag, turn=turn)
         if key is None:
             store.finish(turn, None, failure_class="forget")
             return
         if tag:
-            _, target_ledger = _isolated_route()
-            if target_ledger is not ledger and target_ledger.isolated_groups([tag])[0].get(tag):
+            secondary = _check_plan_memory_profile() if plan_memory else _isolated_route()
+            if secondary and secondary[1] is not ledger and secondary[1].isolated_groups([tag])[0].get(tag):
                 raise ValueError("duplicate isolated request")
         outcome = run_turn(
             message,
@@ -3431,6 +3500,7 @@ def _turn_worker(store: TurnStore, turn: Turn, *, message, context, session_ref,
             origin_ticket=origin_ticket,
             health_web=health_web,
             isolated=isolated,
+            plan_memory=plan_memory,
             on_delta=lambda delta: store.append_delta(turn, delta),
             on_process=lambda process: store.attach_process(turn, process),
         )
@@ -4398,7 +4468,10 @@ class Handler(BaseHTTPRequestHandler):
         conversation_id = data["conversation_id"]
         message = data["message"].strip()
         context = data.get("context")
-        isolated = any(key in data for key in ("plan_swap_v1", "plan_origin_v2", "coach_isolated_v1"))
+        plan_memory = data.get("plan_memory_v1") is True
+        isolated = not plan_memory and any(
+            key in data for key in ("plan_swap_v1", "plan_origin_v2", "coach_isolated_v1"))
+        fresh = isolated or plan_memory
         if "plan_swap_v1" in data:
             swap = dict(data["plan_swap_v1"], client_message_id=client_message_id)
             context = dict(context, plan_swap_v1=swap)
@@ -4406,7 +4479,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(413, {"error": "context_too_large"})
                 return
             origin_ticket = None
-        elif data.get("coach_isolated_v1") is True:
+        elif plan_memory or data.get("coach_isolated_v1") is True:
             origin_ticket = None
             if "coach_details_v1" in data:
                 context = dict(context or {}, coach_details_v1=data["coach_details_v1"])
@@ -4422,7 +4495,7 @@ class Handler(BaseHTTPRequestHandler):
             origin_ticket = origin_ticket_for(scope, conversation_id)
         try:
             validate_turn_prompt(message, scope, context, origin_ticket,
-                                 health_web=health_web_requested(data), isolated=isolated)
+                                 health_web=health_web_requested(data), isolated=isolated, plan_memory=plan_memory)
         except PromptTransportUnavailable:
             self._send_turn_error("transport_unavailable")
             return
@@ -4436,7 +4509,7 @@ class Handler(BaseHTTPRequestHandler):
             turn, is_new = TURNS.create(
                 conversation_id, client_message_id, scope, origin_ticket=origin_ticket,
                 request_digest=hashlib.sha256(json.dumps(data, sort_keys=True).encode()).digest()
-                if isolated else b"",
+                if fresh else b"",
             )
         except ValueError:
             self._send(409, {"error": "conflicting_request"})
@@ -4455,7 +4528,8 @@ class Handler(BaseHTTPRequestHandler):
                 message=message,
                 context=context,
                 isolated=isolated,
-                session_ref=None if isolated else data.get("session"),
+                plan_memory=plan_memory,
+                session_ref=None if fresh else data.get("session"),
                 origin_ticket=origin_ticket,
                 health_web=health_web_requested(data),
             )
