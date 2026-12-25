@@ -2,6 +2,21 @@
 
 All notable changes to `kore-server`. Versions follow the Kore app's release it is tested with.
 
+## Unreleased
+
+### Fixed
+
+- A plan written late in a long coach turn was rejected with `origin ticket has expired`. The
+  ticket now lasts as long as the turn may run (`KORE_BRIDGE_TIMEOUT`, at least 180 seconds, at
+  most 600). It stays single-use and bound to its chat and instance.
+
+### Upgrading from 0.18.0
+
+1. Rebuild ingest and MCP with `docker compose up -d --build` first, then restart the bridge. An
+   older MCP server rejects tickets that last longer than 300 seconds.
+2. If you set `KORE_PLAN_ORIGIN_TTL_SECONDS` or `KORE_PLAN_ORIGIN_MAX_TTL_SECONDS` yourself,
+   remove them or raise them to match `KORE_BRIDGE_TIMEOUT`.
+
 ## 0.18.0
 
 ### Fixed

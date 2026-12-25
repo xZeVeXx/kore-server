@@ -30,7 +30,8 @@ _CLAIM_KEYS = {
 _NONCE_PATTERN = re.compile(r"^[A-Za-z0-9_-]{22,128}$")
 _PRINCIPAL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$")
 _MAX_TICKET_LENGTH = 4096
-_HARD_MAX_TTL_SECONDS = 300
+# The longest turn the coach bridge allows (KORE_BRIDGE_TIMEOUT).
+_HARD_MAX_TTL_SECONDS = 600
 _HARD_MAX_CLOCK_SKEW_SECONDS = 60
 
 
@@ -41,7 +42,7 @@ class InvalidOriginTicket(ValueError):
 @dataclass(frozen=True)
 class OriginTicketPolicy:
     principal: str
-    max_ttl_seconds: int = 300
+    max_ttl_seconds: int = _HARD_MAX_TTL_SECONDS
     clock_skew_seconds: int = 5
 
     def __post_init__(self) -> None:
@@ -51,7 +52,7 @@ class OriginTicketPolicy:
             type(self.max_ttl_seconds) is not int
             or not 0 < self.max_ttl_seconds <= _HARD_MAX_TTL_SECONDS
         ):
-            raise ValueError("max TTL must be an integer from 1 through 300")
+            raise ValueError("max TTL must be an integer from 1 through 600")
         if (
             type(self.clock_skew_seconds) is not int
             or not 0 <= self.clock_skew_seconds <= _HARD_MAX_CLOCK_SKEW_SECONDS
@@ -88,7 +89,7 @@ def policy_from_env() -> OriginTicketPolicy:
             "required environment variable KORE_PLAN_ORIGIN_PRINCIPAL is missing"
         )
     try:
-        max_ttl = int(os.environ.get("KORE_PLAN_ORIGIN_MAX_TTL_SECONDS", "300"))
+        max_ttl = int(os.environ.get("KORE_PLAN_ORIGIN_MAX_TTL_SECONDS", str(_HARD_MAX_TTL_SECONDS)))
         clock_skew = int(
             os.environ.get("KORE_PLAN_ORIGIN_CLOCK_SKEW_SECONDS", "5")
         )

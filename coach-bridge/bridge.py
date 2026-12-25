@@ -141,7 +141,9 @@ ALLOW_ARGV_PROMPTS = os.environ.get("KORE_HERMES_ALLOW_ARGV_PROMPTS", "") == "1"
 PROMPT_TRANSPORT = "argv" if ALLOW_ARGV_PROMPTS else "stdin"
 PLAN_ORIGIN_SECRET = os.environ.get("KORE_PLAN_ORIGIN_SECRET", "")
 PLAN_ORIGIN_PRINCIPAL = os.environ.get("KORE_PLAN_ORIGIN_PRINCIPAL", "")
-PLAN_ORIGIN_TTL_SECONDS = _bounded_env_int("KORE_PLAN_ORIGIN_TTL_SECONDS", 180, 30, 300)
+# Das Ticket gilt mindestens so lange, wie ein Turn laufen darf: Ein langsames Modell legt den Plan erst kurz vor
+# Schluss vor. Es bleibt einmalig und an Chat und Instanz gebunden. Obergrenze wie `_HARD_MAX_TTL_SECONDS` im MCP.
+PLAN_ORIGIN_TTL_SECONDS = _bounded_env_int("KORE_PLAN_ORIGIN_TTL_SECONDS", max(180, TIMEOUT), 30, 600)
 
 
 def session_retention_days(environ=None) -> int:

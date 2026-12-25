@@ -154,9 +154,23 @@ class OriginTicketTests(unittest.TestCase):
 
     def test_policy_has_hard_ttl_and_clock_skew_caps(self) -> None:
         with self.assertRaises(ValueError):
-            OriginTicketPolicy(principal="private-main", max_ttl_seconds=301)
+            OriginTicketPolicy(principal="private-main", max_ttl_seconds=601)
         with self.assertRaises(ValueError):
             OriginTicketPolicy(principal="private-main", clock_skew_seconds=61)
+
+    def test_ticket_lasts_as_long_as_the_longest_coach_turn(self) -> None:
+        # The bridge lets a turn run for up to 600 seconds. A plan written near the end of such a
+        # turn must still be accepted with the default policy.
+        policy = OriginTicketPolicy(principal="private-main")
+        ticket = self.ticket(issued_at=self.now, expires_at=self.now + 600)
+        origin = verify_origin_ticket(
+            ticket, secret=self.secret, policy=policy, now=self.now + 599
+        )
+        self.assertEqual(origin.expires_at, self.now + 600)
+        with self.assertRaisesRegex(InvalidOriginTicket, "expired"):
+            verify_origin_ticket(
+                ticket, secret=self.secret, policy=policy, now=self.now + 606
+            )
 
     def test_claims_must_have_exact_fields_and_types(self) -> None:
         base: dict[str, object] = {

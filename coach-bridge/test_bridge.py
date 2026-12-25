@@ -1549,5 +1549,32 @@ class BridgePrivacyTests(unittest.TestCase):
             bridge.strict_json_loads(b'{"readiness":NaN}')
 
 
+class PlanTicketLifetimeTests(unittest.TestCase):
+    """A plan may be ready only shortly before the bridge ends the turn; its ticket must still be valid then."""
+
+    def ttl(self, **env):
+        code = "import bridge; print(bridge.TIMEOUT, bridge.PLAN_ORIGIN_TTL_SECONDS)"
+        clean = {key: value for key, value in os.environ.items() if not key.startswith("KORE_")}
+        return subprocess.run(
+            [sys.executable, "-c", code], cwd=os.path.dirname(os.path.abspath(bridge.__file__)),
+            env={**clean, **env}, capture_output=True, text=True, timeout=30, check=False,
+        )
+
+    def test_the_ticket_lasts_at_least_as_long_as_the_turn(self):
+        for env, expected in (
+            ({}, "150 180"),
+            ({"KORE_BRIDGE_TIMEOUT": "300"}, "300 300"),
+            ({"KORE_BRIDGE_TIMEOUT": "600"}, "600 600"),
+        ):
+            with self.subTest(env=env):
+                result = self.ttl(**env)
+                self.assertEqual(result.stdout.strip(), expected, result.stderr)
+
+    def test_an_explicit_lifetime_wins_within_its_bounds(self):
+        result = self.ttl(KORE_BRIDGE_TIMEOUT="600", KORE_PLAN_ORIGIN_TTL_SECONDS="240")
+        self.assertEqual(result.stdout.strip(), "600 240", result.stderr)
+        self.assertNotEqual(self.ttl(KORE_PLAN_ORIGIN_TTL_SECONDS="601").returncode, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
